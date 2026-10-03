@@ -1,16 +1,16 @@
 #!/bin/bash
 ##########################################################################################
-# OPPO A37 Modem Web UI - Magisk Module Zip Packager
+# Universal Android ModemUI - Magisk Module Zip Packager
 ##########################################################################################
 
 set -e
 
 WORKSPACE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MODULE_DIR="$WORKSPACE_DIR/OPPO-A37-ModemUI"
-OUTPUT_ZIP="$WORKSPACE_DIR/OPPO-A37-ModemUI.zip"
+MODULE_DIR="$WORKSPACE_DIR/AndroidModemUI"
+OUTPUT_ZIP="$WORKSPACE_DIR/UniversalAndroidModemUI.zip"
 
 echo "=========================================="
-echo " Packaging OPPO A37 Modem Web UI Module   "
+echo " Packaging Universal Android ModemUI       "
 echo "=========================================="
 
 if [ ! -d "$MODULE_DIR" ]; then
@@ -52,7 +52,7 @@ sha256sum "$OUTPUT_ZIP" > "$OUTPUT_ZIP.sha256"
 md5sum "$OUTPUT_ZIP" > "$OUTPUT_ZIP.md5"
 
 echo "=========================================="
-echo " Magisk Module Package Ready!            "
+echo " Universal Android ModemUI — Package Ready"
 echo " File: $OUTPUT_ZIP"
 echo " Size: $(du -h "$OUTPUT_ZIP" | awk '{print $1}')"
 echo " SHA256: $(cat "$OUTPUT_ZIP.sha256")"
