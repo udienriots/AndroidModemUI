@@ -1,0 +1,15 @@
+# Build artifacts and archives
+*.zip
+*.zip.sha256
+*.zip.md5
+
+# Markdown documentation (except README.md)
+*.md
+!README.md
+!readme.md
+
+# OS / Temporary files
+.DS_Store
+Thumbs.db
+*~
+*.swp
