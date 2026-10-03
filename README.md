@@ -1,10 +1,10 @@
-# OPPO A37 Modem & Router Web UI - Magisk Module
+# Universal Android ModemUI - Magisk Module
 
-Transform your **OPPO A37** (LineageOS 20 / Android 13) into a dedicated, high-performance standalone 4G LTE modem and Wi-Fi/USB router with an offline, modern web management dashboard.
+Transform **any Android device** (Magisk / KernelSU / APatch rooted) into a dedicated, high-performance standalone 4G LTE modem and Wi-Fi/USB router with an offline, modern web management dashboard.
 
-![Version](https://img.shields.io/badge/version-1.5-blue)
-![Target](https://img.shields.io/badge/target-OPPO%20A37%20(MSM8916)-orange)
-![OS](https://img.shields.io/badge/android-LineageOS%2020%20(Android%2013)-green)
+![Version](https://img.shields.io/badge/version-1.0-blue)
+![Target](https://img.shields.io/badge/target-Universal%20Android-orange)
+![OS](https://img.shields.io/badge/android-Android%2010%2B-green)
 ![Root](https://img.shields.io/badge/root-Magisk%20%7C%20KernelSU%20%7C%20APatch-purple)
 ![License](https://img.shields.io/badge/license-GPLv3%20%2F%20MIT-lightgrey)
 
@@ -29,8 +29,8 @@ Transform your **OPPO A37** (LineageOS 20 / Android 13) into a dedicated, high-p
 ## Repository Structure
 
 ```text
-OPPO-A37-ModemUI/
-├── module.prop                  # Magisk module definition (v1.5)
+AndroidModemUI/
+├── module.prop                  # Magisk module definition (v1.0)
 ├── customize.sh                 # TWRP / Magisk app installer & standalone boot hook setup
 ├── service.sh                   # Late-start boot service & watchdog daemon
 ├── post-fs-data.sh              # Pre-boot initialization & tether provisioning setup
@@ -64,20 +64,20 @@ Run the build script on your computer:
 ```bash
 ./build.sh
 ```
-This generates `OPPO-A37-ModemUI.zip` along with verification checksums (`.sha256` and `.md5`).
+This generates `UniversalAndroidModemUI.zip` along with verification checksums (`.sha256` and `.md5`).
 
 ### 2. Flash in Magisk / KernelSU / APatch
 
-1. Transfer `OPPO-A37-ModemUI.zip` to your OPPO A37 internal storage or SD card.
+1. Transfer `UniversalAndroidModemUI.zip` to your Android device internal storage or SD card.
 2. Open **Magisk App** (or KernelSU / APatch Manager) -> Go to **Modules** tab.
-3. Tap **Install from storage** and select `OPPO-A37-ModemUI.zip`.
+3. Tap **Install from storage** and select `UniversalAndroidModemUI.zip`.
 4. Wait for installation to finish, then tap **Reboot**.
 
 ### 3. Connect & Access Dashboard
 
 After device reboot, the module automatically starts the web daemon and broadcasts the Wi-Fi hotspot:
 
-- **Default Wi-Fi SSID**: `OPPO-A37-Modem`
+- **Default Wi-Fi SSID**: `AndroidModem`
 - **Default Wi-Fi Password**: `12345678`
 - **Default Wi-Fi Band**: `2.4 GHz` (WPA2-PSK)
 
@@ -115,10 +115,10 @@ The backend exposes whitelisted JSON REST API endpoints handled by `modemctl`:
 | `GET` | `/cgi-bin/api/logs` | Recent service logs from `/data/adb/modem-ui/modem-web.log` |
 | `GET` / `POST` | `/cgi-bin/api/setup-gateway` | Force setup static gateway IP `192.168.43.1`, BusyBox `udhcpd`, and iptables NAT |
 | `GET` / `POST` | `/cgi-bin/api/teardown-gateway` | Teardown static gateway, kill `udhcpd`, and flush forwarding rules |
-| `POST` | `/cgi-bin/api/mobile-data` | Toggle mobile data (`{"state": "on"|"off"|true|false|1|0}`) |
-| `POST` | `/cgi-bin/api/hotspot` | Toggle Wi-Fi hotspot (`{"state": "on"|"off"|true|false|1|0}`) |
-| `POST` | `/cgi-bin/api/usb-tether` | Toggle USB tethering (`{"state": "on"|"off"|true|false|1|0}`) |
-| `POST` | `/cgi-bin/api/airplane` | Toggle Airplane mode (`{"state": "on"|"off"|true|false|1|0}`) |
+| `POST` | `/cgi-bin/api/mobile-data` | Toggle mobile data (`{"state": "on"\|"off"\|true\|false\|1\|0}`) |
+| `POST` | `/cgi-bin/api/hotspot` | Toggle Wi-Fi hotspot (`{"state": "on"\|"off"\|true\|false\|1\|0}`) |
+| `POST` | `/cgi-bin/api/usb-tether` | Toggle USB tethering (`{"state": "on"\|"off"\|true\|false\|1\|0}`) |
+| `POST` | `/cgi-bin/api/airplane` | Toggle Airplane mode (`{"state": "on"\|"off"\|true\|false\|1\|0}`) |
 | `POST` | `/cgi-bin/api/reboot` | Safely reboot the device |
 
 ---
@@ -141,7 +141,7 @@ POLL_INTERVAL=2000
 LOG_LEVEL=INFO
 
 # Wi-Fi Hotspot Configuration
-HOTSPOT_SSID=OPPO-A37-Modem
+HOTSPOT_SSID=AndroidModem
 HOTSPOT_BAND=2.4GHz
 HOTSPOT_KEY=12345678
 HOTSPOT_SECURITY=wpa2
@@ -159,7 +159,7 @@ USB_TETHER_AUTODETECT=1
 
 The module employs a multi-tiered boot orchestration strategy designed for custom ROM stability:
 
-1. **Pre-Boot (`post-fs-data.sh`)**: Sets file permissions, disables carrier tethering provisioning check (`net.tethering.noprovisioning=true`), and activates the standalone `/data/adb/service.d/00_oppo_modem.sh` boot hook.
+1. **Pre-Boot (`post-fs-data.sh`)**: Sets file permissions, disables carrier tethering provisioning check (`net.tethering.noprovisioning=true`), and activates the standalone `/data/adb/service.d/00_modem_ui.sh` boot hook.
 2. **Late-Start Boot (`service.sh`)**: Waits for `sys.boot_completed=1` (with a 30s timeout guard), restricts airplane mode radios to cellular, applies IPv4 forwarding kernel flags, starts the `modem-web` HTTP daemon, and initiates the watchdog process.
 3. **Auto-Hotspot Daemon (`modem-autohotspot`)**: Spawns detached via `nohup`, verifies Wi-Fi system service availability in `servicemanager`, and triggers multi-stage SoftAP activation through Android Binder calls, `cmd wifi`, or legacy codes.
 4. **Gateway & DHCP Daemon (`setup_hotspot_gateway`)**: Dynamically resolves the AP interface (`wlan0`, `ap0`, `softap0`), configures `192.168.43.1/24`, applies iptables NAT masquerading with DNS redirection, and launches BusyBox `udhcpd` to manage leases for client devices.
@@ -168,7 +168,6 @@ The module employs a multi-tiered boot orchestration strategy designed for custo
 
 ## Safety & Security Adherence
 
-Per PRD Section 8 & 35:
 - No arbitrary command execution (`/api/exec` is strictly prohibited).
 - Does NOT modify IMEI, baseband firmware, NVRAM calibrations, or modem partitions.
 - Never logs passwords, Wi-Fi PSK keys, or sensitive credentials (sensitive data is masked as `[REDACTED SENSITIVE DATA]`).
@@ -178,4 +177,4 @@ Per PRD Section 8 & 35:
 
 ## License
 
-GPL v3 / MIT Open Source - Created for OPPO A37 Android 13 Custom ROM Modem project.
+GPL v3 / MIT Open Source — Universal Android ModemUI, compatible with any Android device running Magisk / KernelSU / APatch.

@@ -1,21 +1,21 @@
 # Product Requirements Document (PRD)
 
-## OPPO A37 Modem Web UI — Magisk Module
+## Universal Android ModemUI — Magisk Module
 
 **Version:** 1.0
-**Target Device:** OPPO A37
+**Target Device:** Any Android device (Magisk / KernelSU / APatch rooted)
 **Android:** Android 13 Custom ROM
 **Root:** Magisk
 **Project Type:** Local Web UI + Magisk Module
-**Primary Purpose:** Mengubah OPPO A37 menjadi modem/router yang dapat dikontrol dan dimonitor melalui Web UI lokal.
+**Primary Purpose:** Mengubah Android device menjadi modem/router yang dapat dikontrol dan dimonitor melalui Web UI lokal.
 
 ---
 
 # 1. Ringkasan Produk
 
-Proyek ini bertujuan mengubah OPPO A37 yang menjalankan Android 13 Custom ROM dan memiliki akses root melalui Magisk menjadi perangkat modem/router sederhana.
+Proyek ini bertujuan mengubah perangkat Android apa pun yang memiliki akses root (Magisk / KernelSU / APatch) menjadi perangkat modem/router sederhana.
 
-Pengguna dapat mengakses sebuah Web UI melalui browser dari perangkat lain yang berada pada jaringan yang sama dengan OPPO A37.
+Pengguna dapat mengakses sebuah Web UI melalui browser dari perangkat lain yang berada pada jaringan yang sama dengan perangkat Android tersebut.
 
 Web UI digunakan untuk:
 
@@ -39,7 +39,7 @@ Aplikasi harus berjalan secara lokal dan tidak membutuhkan koneksi internet tamb
 
 ## 2.1 Tujuan Utama
 
-Menyediakan antarmuka sederhana untuk menjadikan OPPO A37 sebagai modem/router yang dapat dikontrol tanpa harus membuka terminal atau menjalankan command secara manual.
+Menyediakan antarmuka sederhana untuk menjadikan perangkat Android sebagai modem/router yang dapat dikontrol tanpa harus membuka terminal atau menjalankan command secara manual.
 
 ## 2.2 Tujuan Sekunder
 
@@ -54,7 +54,7 @@ Menyediakan antarmuka sederhana untuk menjadikan OPPO A37 sebagai modem/router y
 
 # 3. Target Pengguna
 
-Target pengguna adalah pemilik OPPO A37 yang:
+Target pengguna adalah pemilik perangkat Android yang:
 
 * Memiliki perangkat yang sudah di-root menggunakan Magisk.
 * Menggunakan Android 13 Custom ROM.
@@ -70,7 +70,7 @@ Target utama:
 
 ```text
 Device:
-OPPO A37
+Android Device
 
 Android:
 Android 13 Custom ROM
@@ -142,7 +142,7 @@ Module bertanggung jawab untuk:
 Struktur yang diharapkan:
 
 ```text
-OPPO-A37-ModemUI/
+AndroidModemUI/
 ├── module.prop
 ├── service.sh
 ├── post-fs-data.sh
@@ -312,7 +312,7 @@ Web UI harus mendukung deteksi:
 Unknown
 ```
 
-Untuk OPPO A37, kemampuan aktual bergantung pada modem dan ROM.
+Kemampuan aktual bergantung pada modem dan ROM perangkat yang digunakan.
 
 Backend harus mendeteksi kemampuan perangkat daripada mengasumsikan perangkat mendukung 5G.
 
@@ -366,7 +366,7 @@ Wi-Fi Hotspot
 Status: ON
 
 SSID:
-OPPO-A37-Modem
+AndroidModem
 
 Connected:
 3 devices
@@ -520,7 +520,7 @@ Halaman System menampilkan:
 
 ```text
 Device
-OPPO A37
+Android Device
 
 Android
 13
@@ -766,7 +766,7 @@ Dengan demikian apabila command Android 13 Custom ROM berbeda, cukup memperbaiki
 
 # 28. Compatibility Layer
 
-Karena OPPO A37 menjalankan Android 13 Custom ROM, command dapat berbeda antar ROM.
+Command dapat berbeda antar ROM dan perangkat Android.
 
 Sistem harus menyediakan capability detection.
 
@@ -878,7 +878,7 @@ Pengguna meng-install:
 Magisk
 → Modules
 → Install from storage
-→ OPPO-A37-ModemUI.zip
+→ UniversalAndroidModemUI.zip
 → Reboot
 ```
 
@@ -1107,7 +1107,7 @@ Scheduling
 
 # 39. Definition of Done
 
-Versi 1.0 dinyatakan selesai apabila OPPO A37:
+Versi 1.0 dinyatakan selesai apabila perangkat Android:
 
 ```text
 Boot
@@ -1130,7 +1130,7 @@ dapat berjalan secara otomatis dan stabil tanpa membutuhkan PC atau ADB untuk pe
 Pengguna cukup membuka:
 
 ```text
-http://IP-OPPO-A37:8080
+http://PHONE-LOCAL-IP:8080
 ```
 
 untuk mengoperasikan perangkat sebagai modem/router.
@@ -1149,4 +1149,4 @@ Prioritas teknis proyek:
 6. **Easy installation**
 7. **Easy maintenance**
 
-Implementasi harus mengutamakan kompatibilitas dengan Android 13 Custom ROM pada OPPO A37 dan menggunakan capability detection daripada mengasumsikan command atau interface tertentu.
+Implementasi harus mengutamakan kompatibilitas dengan berbagai ROM Android dan perangkat dan menggunakan capability detection daripada mengasumsikan command atau interface tertentu.
