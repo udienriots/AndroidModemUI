@@ -1,0 +1,109 @@
+#!/system/bin/sh
+##########################################################################################
+# Universal Android Modem Web UI - Auto-start Hotspot Worker
+# Executes reliably on boot to ensure Wi-Fi Hotspot is active and broadcasting
+##########################################################################################
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+MODDIR=$(cd "$SCRIPT_DIR/../.." && pwd)
+[ -d "$MODDIR/system/bin" ] || MODDIR="/data/adb/modules/android-modem-ui"
+
+DATA_DIR="/data/adb/modem-ui"
+CONFIG_FILE="$DATA_DIR/modem.conf"
+LOG_FILE="$DATA_DIR/modem-web.log"
+PID_FILE="$DATA_DIR/modem-autohotspot.pid"
+
+mkdir -p "$DATA_DIR" 2>/dev/null
+chmod 777 "$DATA_DIR" 2>/dev/null
+touch "$LOG_FILE" 2>/dev/null
+chmod 666 "$LOG_FILE" 2>/dev/null
+
+log_msg() {
+    local msg="[$(date '+%Y-%m-%d %H:%M:%S')] [AUTOHOTSPOT] $1"
+    echo "$msg" >> "$LOG_FILE" 2>/dev/null
+    echo "$msg" >> "/cache/modem-web.log" 2>/dev/null
+    echo "$msg" >> "/data/local/tmp/modem-web.log" 2>/dev/null
+}
+
+# Single-instance process lock to prevent concurrent races
+if [ -f "$PID_FILE" ]; then
+    OLD_PID=$(cat "$PID_FILE" 2>/dev/null)
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+        log_msg "Instance already active with PID $OLD_PID. Exiting duplicate."
+        exit 0
+    fi
+fi
+echo "$$" > "$PID_FILE"
+trap 'rm -f "$PID_FILE"' EXIT INT TERM
+
+# 1. Check if auto-start is enabled in configuration
+AUTO_START_HOTSPOT=1
+if [ -f "$CONFIG_FILE" ]; then
+    . "$CONFIG_FILE"
+elif [ -f "$MODDIR/config/modem.conf" ]; then
+    . "$MODDIR/config/modem.conf"
+fi
+
+if [ "$AUTO_START_HOTSPOT" != "1" ] && [ "$AUTO_START_HOTSPOT" != "true" ]; then
+    log_msg "Auto-start Hotspot is disabled in modem.conf (value=$AUTO_START_HOTSPOT). Exiting."
+    exit 0
+fi
+
+log_msg "Auto-start Hotspot daemon started. Waiting for boot completion..."
+
+# 2. Wait until Android system boot has completed (max 30s timeout)
+TIMEOUT=30
+ELAPSED=0
+while [ "$(getprop sys.boot_completed)" != "1" ]; do
+    sleep 2
+    ELAPSED=$((ELAPSED + 2))
+    if [ "$ELAPSED" -ge "$TIMEOUT" ]; then
+        log_msg "Notice: sys.boot_completed timed out after ${TIMEOUT}s. Proceeding."
+        break
+    fi
+done
+
+# Wait for Wi-Fi service to register in servicemanager (max 15s)
+WAIT_WIFI=15
+while [ "$WAIT_WIFI" -gt 0 ]; do
+    if service list 2>/dev/null | grep -q "wifi:"; then
+        log_msg "Android Wi-Fi system service is registered and ready."
+        break
+    fi
+    sleep 1
+    WAIT_WIFI=$((WAIT_WIFI - 1))
+done
+
+sleep 3
+
+# 3. Activation retry loop
+MAX_ATTEMPTS=5
+ATTEMPT=1
+MODEMCTL="$MODDIR/system/bin/modemctl"
+[ -x "$MODEMCTL" ] || MODEMCTL="/data/adb/modules/android-modem-ui/system/bin/modemctl"
+
+while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
+    CURRENT_STATUS=$("$MODEMCTL" hotspot status 2>/dev/null | grep -o '"status": *"[^"]*"' | cut -d'"' -f4)
+    if [ "$CURRENT_STATUS" = "enabled" ]; then
+        log_msg "Hotspot verified ACTIVE (attempt $ATTEMPT). Ensuring gateway and routing are configured..."
+        "$MODEMCTL" setup-gateway >> "$LOG_FILE" 2>&1
+        exit 0
+    fi
+
+    log_msg "Hotspot is disabled. Triggering activation (attempt $ATTEMPT/$MAX_ATTEMPTS)..."
+    "$MODEMCTL" hotspot on >> "$LOG_FILE" 2>&1
+    sleep 4
+
+    CURRENT_STATUS=$("$MODEMCTL" hotspot status 2>/dev/null | grep -o '"status": *"[^"]*"' | cut -d'"' -f4)
+    if [ "$CURRENT_STATUS" = "enabled" ]; then
+        log_msg "Hotspot successfully ENABLED and active on attempt $ATTEMPT!"
+        "$MODEMCTL" setup-gateway >> "$LOG_FILE" 2>&1
+        exit 0
+    fi
+
+    ATTEMPT=$((ATTEMPT + 1))
+    sleep 2
+done
+
+log_msg "Warning: Wi-Fi Hotspot could not be verified active after $MAX_ATTEMPTS attempts."
+exit 1

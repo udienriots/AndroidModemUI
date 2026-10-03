@@ -1,0 +1,134 @@
+#!/bin/sh
+##########################################################################################
+# Universal Android Modem Web UI - CGI REST API Gateway  v1.7
+# Invoked by BusyBox httpd for all /cgi-bin/api/* endpoints
+##########################################################################################
+
+export PATH="/data/adb/magisk:/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/sbin:/bin:/usr/bin:$PATH"
+
+# Output CORS and Security Headers
+printf "Content-Type: application/json; charset=utf-8\r\n"
+printf "Access-Control-Allow-Origin: *\r\n"
+printf "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
+printf "Access-Control-Allow-Headers: Content-Type\r\n"
+printf "Cache-Control: no-cache, no-store, must-revalidate\r\n"
+printf "\r\n"
+
+# Handle OPTIONS preflight
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+    printf '{"status": "ok"}'
+    exit 0
+fi
+
+# Locate modemctl executable
+MODEMCTL="modemctl"
+if ! command -v modemctl > /dev/null 2>&1; then
+    SCRIPT_DIR=$(dirname "$0")
+    if [ -x "$SCRIPT_DIR/../../system/bin/modemctl" ]; then
+        MODEMCTL="$SCRIPT_DIR/../../system/bin/modemctl"
+    elif [ -x "/data/adb/modules/android-modem-ui/system/bin/modemctl" ]; then
+        MODEMCTL="/data/adb/modules/android-modem-ui/system/bin/modemctl"
+    else
+        MODEMCTL="/system/bin/modemctl"
+    fi
+fi
+
+# Determine Endpoint from PATH_INFO or QUERY_STRING
+# e.g., /status -> status | /sms/inbox -> sms with box=inbox
+FULL_PATH_INFO="$PATH_INFO"
+ENDPOINT=$(echo "$FULL_PATH_INFO" | sed 's|^/||; s|/.*$||')
+[ -z "$ENDPOINT" ] && ENDPOINT=$(echo "$QUERY_STRING" | grep -oE "endpoint=[a-zA-Z0-9_-]+" | cut -d= -f2)
+[ -z "$ENDPOINT" ] && ENDPOINT="status"
+
+# Read POST body if present
+POST_DATA=""
+if [ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LENGTH" -gt 0 ]; then
+    POST_DATA=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+fi
+
+# Helper: parse state from POST JSON
+parse_state() {
+    local d="$1"
+    local val
+    val=$(echo "$d" | grep -oE '"state"[[:space:]]*:[[:space:]]*"[^"]+"' | cut -d'"' -f4)
+    [ -z "$val" ] && val=$(echo "$d" | grep -oE '"state"[[:space:]]*:[[:space:]]*(true|false|1|0)' | tr -d ' "[:space:]' | cut -d: -f2)
+    [ -z "$val" ] && val=$(echo "$d" | grep -oE '(state|action)=(on|off|enable|disable|1|0|true|false)' | cut -d= -f2)
+    echo "$val"
+}
+
+# Whitelist validation
+case "$ENDPOINT" in
+    status|network|interfaces|clients|system|capabilities|logs|setup-gateway|teardown-gateway)
+        "$MODEMCTL" "$ENDPOINT"
+        ;;
+
+    mobile-data)
+        if [ "$REQUEST_METHOD" = "POST" ]; then
+            ACTION=$(parse_state "$POST_DATA")
+            "$MODEMCTL" mobile-data "${ACTION:-status}"
+        else
+            "$MODEMCTL" mobile-data status
+        fi
+        ;;
+
+    hotspot)
+        if [ "$REQUEST_METHOD" = "POST" ]; then
+            ACTION=$(parse_state "$POST_DATA")
+            "$MODEMCTL" hotspot "${ACTION:-status}"
+        else
+            "$MODEMCTL" hotspot status
+        fi
+        ;;
+
+    usb-tether)
+        if [ "$REQUEST_METHOD" = "POST" ]; then
+            ACTION=$(parse_state "$POST_DATA")
+            "$MODEMCTL" usb-tether "${ACTION:-status}"
+        else
+            "$MODEMCTL" usb-tether status
+        fi
+        ;;
+
+    airplane)
+        if [ "$REQUEST_METHOD" = "POST" ]; then
+            ACTION=$(parse_state "$POST_DATA")
+            "$MODEMCTL" airplane "${ACTION:-status}"
+        else
+            "$MODEMCTL" airplane status
+        fi
+        ;;
+
+    reboot)
+        if [ "$REQUEST_METHOD" = "POST" ]; then
+            "$MODEMCTL" reboot
+        else
+            printf '{"success": false, "error": "Reboot must be requested via POST."}'
+        fi
+        ;;
+
+    sms)
+        # GET /cgi-bin/api/sms         -> inbox
+        # GET /cgi-bin/api/sms/inbox   -> inbox
+        # GET /cgi-bin/api/sms/sent    -> sent
+        # GET /cgi-bin/api/sms/all     -> all messages
+        # GET /cgi-bin/api/sms?box=sent
+        BOX=$(echo "$FULL_PATH_INFO" | sed 's|^/sms/?||; s|/.*$||')
+        [ -z "$BOX" ] && BOX=$(echo "$QUERY_STRING" | grep -oE 'box=[a-z]+' | cut -d= -f2)
+        [ -z "$BOX" ] && BOX="inbox"
+        "$MODEMCTL" sms "$BOX"
+        ;;
+
+    sms-delete)
+        if [ "$REQUEST_METHOD" = "POST" ] || [ "$REQUEST_METHOD" = "DELETE" ]; then
+            SMS_ID=$(echo "$POST_DATA" | grep -oE '"id"[[:space:]]*:[[:space:]]*"?[0-9]+"?' | grep -oE '[0-9]+')
+            [ -z "$SMS_ID" ] && SMS_ID=$(echo "$QUERY_STRING" | grep -oE 'id=[0-9]+' | cut -d= -f2)
+            "$MODEMCTL" sms-delete "$SMS_ID"
+        else
+            printf '{"success": false, "error": "sms-delete requires POST or DELETE method."}'
+        fi
+        ;;
+
+    *)
+        printf '{"success": false, "error": "Unknown endpoint: %s"}' "$ENDPOINT"
+        ;;
+esac

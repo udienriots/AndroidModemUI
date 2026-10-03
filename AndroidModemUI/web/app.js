@@ -1,0 +1,980 @@
+/**
+ * Universal Android Modem UI - Frontend Application Logic
+ * Pure Vanilla JavaScript - 100% Offline, Zero Dependencies
+ */
+
+(function () {
+  'use strict';
+
+  // API Gateway URL detection (Supports both direct /api and CGI /cgi-bin/api)
+  let API_BASE = '/cgi-bin/api';
+  let pollIntervalMs = 2000;
+  let pollTimer = null;
+  let isRequestPending = false;
+
+  // Previous metrics for traffic calculation
+  let prevRxBytes = 0;
+  let prevTxBytes = 0;
+  let prevTimestamp = 0;
+  let sessionStartRx = 0;
+  let sessionStartTx = 0;
+  let sessionInitialized = false;
+
+  // Traffic history array for canvas chart (last 30 samples)
+  const MAX_HISTORY = 30;
+  const historyDl = new Array(MAX_HISTORY).fill(0);
+  const historyUl = new Array(MAX_HISTORY).fill(0);
+
+  // DOM Elements Cache
+  const elements = {
+    // Header
+    headerOperator: document.getElementById('header-operator'),
+    headerSignalVal: document.getElementById('header-signal-val'),
+    headerSignalBars: document.getElementById('header-signal-bars'),
+    headerBattery: document.getElementById('header-battery'),
+    badgeClientsCount: document.getElementById('badge-clients-count'),
+
+    // Dashboard - Traffic
+    speedDlVal: document.getElementById('speed-dl-val'),
+    speedDlUnit: document.getElementById('speed-dl-unit'),
+    speedUlVal: document.getElementById('speed-ul-val'),
+    speedUlUnit: document.getElementById('speed-ul-unit'),
+    trafficTotalVal: document.getElementById('traffic-total-val'),
+    trafficTotalUnit: document.getElementById('traffic-total-unit'),
+    trafficSessionBreakdown: document.getElementById('traffic-session-breakdown'),
+    trafficChart: document.getElementById('traffic-chart'),
+
+    // Dashboard - Switches
+    toggleMobileData: document.getElementById('toggle-mobile-data'),
+    mobileDataStateText: document.getElementById('mobile-data-state-text'),
+    toggleHotspot: document.getElementById('toggle-hotspot'),
+    hotspotStateText: document.getElementById('hotspot-state-text'),
+    toggleUsbTether: document.getElementById('toggle-usb-tether'),
+    usbStateText: document.getElementById('usb-state-text'),
+    toggleAirplane: document.getElementById('toggle-airplane'),
+    airplaneStateText: document.getElementById('airplane-state-text'),
+
+    // Dashboard - Cellular Card
+    dashNetworkType: document.getElementById('dash-network-type'),
+    dashSignalDbm: document.getElementById('dash-signal-dbm'),
+    dashSignalBars: document.getElementById('dash-signal-bars'),
+    dashSignalQuality: document.getElementById('dash-signal-quality'),
+    dashOperator: document.getElementById('dash-operator'),
+    dashMccMnc: document.getElementById('dash-mcc-mnc'),
+    dashSimState: document.getElementById('dash-sim-state'),
+    dashMobileIp: document.getElementById('dash-mobile-ip'),
+
+    // Dashboard - Hardware Meters
+    dashCpuPct: document.getElementById('dash-cpu-pct'),
+    dashCpuBar: document.getElementById('dash-cpu-bar'),
+    dashRamDesc: document.getElementById('dash-ram-desc'),
+    dashRamBar: document.getElementById('dash-ram-bar'),
+    dashStorageDesc: document.getElementById('dash-storage-desc'),
+    dashStorageBar: document.getElementById('dash-storage-bar'),
+    dashBatteryDesc: document.getElementById('dash-battery-desc'),
+    dashBatteryBar: document.getElementById('dash-battery-bar'),
+    dashUptime: document.getElementById('dash-uptime'),
+
+    // Cellular Tab
+    netOperator: document.getElementById('net-operator'),
+    netSimState: document.getElementById('net-sim-state'),
+    netMccMnc: document.getElementById('net-mcc-mnc'),
+    netTypePill: document.getElementById('net-type-pill'),
+    netDataState: document.getElementById('net-data-state'),
+    netMobileIp: document.getElementById('net-mobile-ip'),
+    netDbmVal: document.getElementById('net-dbm-val'),
+    netLevelVal: document.getElementById('net-level-val'),
+    netAsuVal: document.getElementById('net-asu-val'),
+
+    // Tethering Tab
+    hotspotStatusBadge: document.getElementById('hotspot-status-badge'),
+    btnToggleHotspot: document.getElementById('btn-toggle-hotspot'),
+    hotspotSsid: document.getElementById('hotspot-ssid'),
+    hotspotBand: document.getElementById('hotspot-band'),
+    hotspotClientCount: document.getElementById('hotspot-client-count'),
+    usbStatusBadge: document.getElementById('usb-status-badge'),
+    btnToggleUsb: document.getElementById('btn-toggle-usb'),
+    usbIfaceName: document.getElementById('usb-iface-name'),
+    usbCableState: document.getElementById('usb-cable-state'),
+
+    // Clients Tab
+    clientsTableBody: document.getElementById('clients-table-body'),
+    btnRefreshClients: document.getElementById('btn-refresh-clients'),
+
+    // Interfaces Tab
+    interfacesTableBody: document.getElementById('interfaces-table-body'),
+
+    // System Tab
+    sysModel: document.getElementById('sys-model'),
+    sysArch: document.getElementById('sys-arch'),
+    sysAndroid: document.getElementById('sys-android'),
+    sysMagisk: document.getElementById('sys-magisk'),
+    sysKernel: document.getElementById('sys-kernel'),
+    sysUptime: document.getElementById('sys-uptime'),
+    btnOpenRebootModal: document.getElementById('btn-open-reboot-modal'),
+
+    // Logs Tab
+    logContent: document.getElementById('log-content'),
+    logAutoscroll: document.getElementById('log-autoscroll'),
+    btnRefreshLogs: document.getElementById('btn-refresh-logs'),
+
+    // Modals & Toasts
+    modalReboot: document.getElementById('modal-reboot'),
+    btnCancelReboot: document.getElementById('btn-cancel-reboot'),
+    btnConfirmReboot: document.getElementById('btn-confirm-reboot'),
+    toastContainer: document.getElementById('toast-container')
+  };
+
+  /* ==========================================================================
+     API Gateway Layer
+     ========================================================================== */
+
+  async function apiRequest(endpoint, method = 'GET', body = null) {
+    const url = `${API_BASE}/${endpoint}`;
+    const options = {
+      method: method,
+      headers: {
+        'Accept': 'application/json'
+      }
+    };
+
+    if (body && method === 'POST') {
+      options.headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(body);
+    }
+
+    try {
+      const response = await fetch(url, options);
+      if (!response.ok) {
+        throw new Error(`HTTP Error ${response.status}`);
+      }
+      return await response.json();
+    } catch (err) {
+      console.warn(`API Request to ${url} failed:`, err);
+      // Fallback check: if /cgi-bin/api failed, try /api/
+      if (API_BASE.includes('cgi-bin')) {
+        try {
+          const fallbackUrl = `/api/${endpoint}`;
+          const res = await fetch(fallbackUrl, options);
+          if (res.ok) {
+            API_BASE = '/api';
+            return await res.json();
+          }
+        } catch (_) {}
+      }
+      throw err;
+    }
+  }
+
+  /* ==========================================================================
+     Toast Notifications
+     ========================================================================== */
+
+  function showToast(message, type = 'info') {
+    const toast = document.createElement('div');
+    toast.className = `toast ${type}`;
+    toast.textContent = message;
+
+    elements.toastContainer.appendChild(toast);
+    setTimeout(() => {
+      toast.style.opacity = '0';
+      toast.style.transform = 'translateY(10px)';
+      toast.style.transition = 'all 0.3s ease';
+      setTimeout(() => toast.remove(), 300);
+    }, 3500);
+  }
+
+  /* ==========================================================================
+     Formatting Utilities
+     ========================================================================== */
+
+  function formatBytes(bytes, decimals = 1) {
+    if (!bytes || bytes <= 0) return { val: '0.0', unit: 'B' };
+    const k = 1024;
+    const dm = decimals < 0 ? 0 : decimals;
+    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    const val = parseFloat((bytes / Math.pow(k, i)).toFixed(dm));
+    return { val: val.toString(), unit: sizes[i] };
+  }
+
+  function formatSpeed(bytesPerSec) {
+    const bitsPerSec = bytesPerSec * 8;
+    if (bitsPerSec >= 1000000) {
+      return { val: (bitsPerSec / 1000000).toFixed(1), unit: 'Mbps' };
+    } else if (bitsPerSec >= 1000) {
+      return { val: (bitsPerSec / 1000).toFixed(1), unit: 'Kbps' };
+    } else {
+      return { val: (bitsPerSec).toFixed(0), unit: 'bps' };
+    }
+  }
+
+  /* ==========================================================================
+     Telemetry & State Updates
+     ========================================================================== */
+
+  async function fetchOverallStatus() {
+    if (isRequestPending) return;
+    isRequestPending = true;
+
+    try {
+      const data = await apiRequest('status');
+      renderDashboard(data);
+    } catch (e) {
+      console.error('Failed to fetch status:', e);
+      document.getElementById('header-online-text').textContent = 'Connecting...';
+      document.getElementById('chip-online').classList.remove('pulse-badge');
+    } finally {
+      isRequestPending = false;
+    }
+  }
+
+  function renderDashboard(data) {
+    const now = Date.now();
+    const cell = data.cellular || {};
+    const sys = data.system || {};
+
+    // 1. Header Updates
+    elements.headerOperator.textContent = cell.operator || 'No SIM';
+    elements.headerBattery.textContent = `${sys.battery_level || '--'}%`;
+    elements.dashUptime.textContent = sys.uptime_formatted || '--';
+    elements.sysUptime.textContent = sys.uptime_formatted || '--';
+
+    // Signal level & bars in header
+    const sigLvl = cell.signal_level || 0;
+    elements.headerSignalBars.className = `mini-signal-bars lvl-${sigLvl}`;
+    elements.headerSignalVal.textContent = cell.signal_dbm || '-- dBm';
+
+    document.getElementById('header-online-text').textContent = 'Online';
+    document.getElementById('chip-online').classList.add('pulse-badge');
+
+    // 2. Real-Time Traffic Calculation
+    const totalRx = data.total_rx_bytes || 0;
+    const totalTx = data.total_tx_bytes || 0;
+
+    if (!sessionInitialized) {
+      sessionStartRx = totalRx;
+      sessionStartTx = totalTx;
+      prevRxBytes = totalRx;
+      prevTxBytes = totalTx;
+      prevTimestamp = now;
+      sessionInitialized = true;
+    } else {
+      const timeDiffSec = (now - prevTimestamp) / 1000;
+      if (timeDiffSec > 0.5) {
+        const deltaRx = Math.max(0, totalRx - prevRxBytes);
+        const deltaTx = Math.max(0, totalTx - prevTxBytes);
+
+        const rxSpeed = deltaRx / timeDiffSec;
+        const txSpeed = deltaTx / timeDiffSec;
+
+        const dlFormatted = formatSpeed(rxSpeed);
+        const ulFormatted = formatSpeed(txSpeed);
+
+        elements.speedDlVal.textContent = dlFormatted.val;
+        elements.speedDlUnit.textContent = dlFormatted.unit;
+        elements.speedUlVal.textContent = ulFormatted.val;
+        elements.speedUlUnit.textContent = ulFormatted.unit;
+
+        // Push to chart history (in Mbps for consistent charting)
+        const rxMbps = (rxSpeed * 8) / 1000000;
+        const txMbps = (txSpeed * 8) / 1000000;
+        historyDl.shift();
+        historyDl.push(rxMbps);
+        historyUl.shift();
+        historyUl.push(txMbps);
+        drawTrafficChart();
+
+        prevRxBytes = totalRx;
+        prevTxBytes = totalTx;
+        prevTimestamp = now;
+      }
+    }
+
+    // Cumulative Data
+    const sessionRx = Math.max(0, totalRx - sessionStartRx);
+    const sessionTx = Math.max(0, totalTx - sessionStartTx);
+    const sessionTotal = sessionRx + sessionTx;
+    const totalFormatted = formatBytes(sessionTotal);
+    elements.trafficTotalVal.textContent = totalFormatted.val;
+    elements.trafficTotalUnit.textContent = totalFormatted.unit;
+
+    const rxF = formatBytes(sessionRx);
+    const txF = formatBytes(sessionTx);
+    elements.trafficSessionBreakdown.textContent = `RX: ${rxF.val} ${rxF.unit} · TX: ${txF.val} ${txF.unit}`;
+
+    // 3. Quick Controls Switches State Sync
+    const isMobileDataOn = data.mobile_data_status === 'enabled';
+    if (!pendingToggles['mobile-data']) {
+      elements.toggleMobileData.checked = isMobileDataOn;
+      elements.mobileDataStateText.textContent = isMobileDataOn ? 'Connected' : 'Disconnected';
+    }
+
+    if (!pendingToggles['hotspot']) {
+      const isHotspotOn = data.hotspot_status === 'enabled';
+      elements.toggleHotspot.checked = isHotspotOn;
+      elements.hotspotStateText.textContent = isHotspotOn ? 'Broadcasting (ON)' : 'Disabled (OFF)';
+      elements.hotspotStatusBadge.textContent = isHotspotOn ? 'Active' : 'Disabled';
+      elements.hotspotStatusBadge.className = `status-indicator-pill ${isHotspotOn ? 'active' : ''}`;
+      elements.btnToggleHotspot.textContent = isHotspotOn ? 'Disable Hotspot' : 'Enable Hotspot';
+      elements.btnToggleHotspot.className = `btn ${isHotspotOn ? 'btn-danger' : 'btn-primary'}`;
+    }
+
+    if (!pendingToggles['usb-tether']) {
+      const isUsbOn = data.usb_tether_status === 'enabled';
+      elements.toggleUsbTether.checked = isUsbOn;
+      elements.usbStateText.textContent = isUsbOn ? 'Connected (ON)' : 'Disconnected (OFF)';
+      elements.usbStatusBadge.textContent = isUsbOn ? 'Active' : 'Disabled';
+      elements.usbStatusBadge.className = `status-indicator-pill ${isUsbOn ? 'active' : ''}`;
+      elements.btnToggleUsb.textContent = isUsbOn ? 'Disable USB Tether' : 'Enable USB Tether';
+      elements.btnToggleUsb.className = `btn ${isUsbOn ? 'btn-danger' : 'btn-secondary'}`;
+      elements.usbCableState.textContent = isUsbOn ? 'Connected & Tethered' : 'Cable plugged or ready';
+    }
+
+    if (!pendingToggles['airplane']) {
+      const isAirplaneOn = data.airplane_status === 'enabled';
+      elements.toggleAirplane.checked = isAirplaneOn;
+      elements.airplaneStateText.textContent = isAirplaneOn ? 'Active (ON)' : 'OFF';
+    }
+
+    // 4. Cellular Status Card & Details
+    const rawDbm = parseInt(cell.signal_dbm) || 0;
+    elements.dashSignalDbm.textContent = rawDbm !== 0 ? rawDbm : '--';
+    elements.dashSignalBars.className = `signal-strength-bars-large lvl-${sigLvl}`;
+
+    let qualityText = 'No Signal';
+    if (sigLvl === 4) qualityText = 'Excellent (4G LTE)';
+    else if (sigLvl === 3) qualityText = 'Good Signal';
+    else if (sigLvl === 2) qualityText = 'Fair / Moderate';
+    else if (sigLvl === 1) qualityText = 'Weak / Poor';
+    elements.dashSignalQuality.textContent = qualityText;
+
+    elements.dashNetworkType.textContent = cell.network_type || '4G LTE';
+    elements.dashOperator.textContent = cell.operator || 'Unknown';
+    elements.dashMccMnc.textContent = cell.mcc_mnc || 'N/A';
+    elements.dashSimState.textContent = cell.sim_state || 'UNKNOWN';
+    elements.dashMobileIp.textContent = cell.mobile_ip || 'N/A';
+
+    // Network Tab
+    elements.netOperator.textContent = cell.operator || 'Unknown';
+    elements.netSimState.textContent = cell.sim_state || 'UNKNOWN';
+    elements.netMccMnc.textContent = cell.mcc_mnc || 'N/A';
+    elements.netTypePill.textContent = cell.network_type || '4G LTE';
+    elements.netDataState.textContent = isMobileDataOn ? 'Active (Connected)' : 'Disconnected';
+    elements.netMobileIp.textContent = cell.mobile_ip || 'N/A';
+    elements.netDbmVal.textContent = cell.signal_dbm || 'N/A';
+    elements.netLevelVal.textContent = `${sigLvl} / 4`;
+    elements.netAsuVal.textContent = cell.signal_asu || 'N/A';
+
+    // 5. Hardware Meters
+    const cpuPct = sys.cpu_usage_percent || 0;
+    elements.dashCpuPct.textContent = `${cpuPct}%`;
+    elements.dashCpuBar.style.width = `${Math.min(100, Math.max(5, cpuPct))}%`;
+
+    const ramUsed = sys.ram_used_mb || 0;
+    const ramTotal = sys.ram_total_mb || 0;
+    const ramPct = sys.ram_percent || 0;
+    elements.dashRamDesc.textContent = `${ramUsed} / ${ramTotal} MB (${ramPct}%)`;
+    elements.dashRamBar.style.width = `${Math.min(100, Math.max(5, ramPct))}%`;
+
+    const storageUsed = sys.storage_used || '0G';
+    const storageTotal = sys.storage_total || '0G';
+    const storagePct = sys.storage_percent || 50;
+    elements.dashStorageDesc.textContent = `${storageUsed} / ${storageTotal}`;
+    elements.dashStorageBar.style.width = `${Math.min(100, Math.max(5, storagePct))}%`;
+
+    const battLvl = sys.battery_level || 0;
+    const battTemp = sys.battery_temp_c || '--';
+    elements.dashBatteryDesc.textContent = `${battLvl}% · ${battTemp}°C (${sys.battery_status || 'Discharging'})`;
+    elements.dashBatteryBar.style.width = `${Math.min(100, Math.max(5, battLvl))}%`;
+
+    // 6. System Tab Specs
+    elements.sysModel.textContent = sys.model || 'Android';
+    elements.sysArch.textContent = sys.architecture || 'ARM64 / ARM';
+    elements.sysAndroid.textContent = `Android ${sys.android_version || '13'}`;
+    elements.sysMagisk.textContent = sys.magisk_version || 'Magisk Active';
+    elements.sysKernel.textContent = sys.kernel_version || '--';
+  }
+
+  /* ==========================================================================
+     Real-Time Canvas Chart
+     ========================================================================== */
+
+  function drawTrafficChart() {
+    const canvas = elements.trafficChart;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const width = canvas.width;
+    const height = canvas.height;
+
+    ctx.clearRect(0, 0, width, height);
+
+    // Find max value in history to auto-scale (minimum 2.0 Mbps)
+    const maxVal = Math.max(2.0, ...historyDl, ...historyUl);
+
+    // Draw horizontal grid lines
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i <= 3; i++) {
+      const y = (height / 4) * i;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+      ctx.stroke();
+    }
+
+    // Helper to plot line
+    function plotLine(data, strokeColor, fillColor) {
+      ctx.beginPath();
+      const step = width / (MAX_HISTORY - 1);
+
+      ctx.moveTo(0, height - (data[0] / maxVal) * (height - 10));
+
+      for (let i = 1; i < data.length; i++) {
+        const x = i * step;
+        const y = height - (data[i] / maxVal) * (height - 10);
+        ctx.lineTo(x, y);
+      }
+
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Fill area under curve
+      ctx.lineTo(width, height);
+      ctx.lineTo(0, height);
+      ctx.closePath();
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+    }
+
+    // Upload line (Purple)
+    plotLine(historyUl, '#a855f7', 'rgba(168, 85, 247, 0.08)');
+
+    // Download line (Cyan)
+    plotLine(historyDl, '#0ea5e9', 'rgba(14, 165, 233, 0.15)');
+  }
+
+  /* ==========================================================================
+     Connected Clients Tab
+     ========================================================================== */
+
+  async function loadConnectedClients() {
+    elements.clientsTableBody.innerHTML = '<tr><td colspan="5" class="table-empty">Refreshing connected devices...</td></tr>';
+    try {
+      const clients = await apiRequest('clients');
+      renderClientsTable(clients);
+    } catch (err) {
+      elements.clientsTableBody.innerHTML = '<tr><td colspan="5" class="table-empty">Unable to fetch connected clients.</td></tr>';
+    }
+  }
+
+  function renderClientsTable(clients) {
+    if (!Array.isArray(clients) || clients.length === 0) {
+      elements.clientsTableBody.innerHTML = '<tr><td colspan="5" class="table-empty">No devices currently connected to Hotspot or USB.</td></tr>';
+      elements.badgeClientsCount.textContent = '0';
+      elements.hotspotClientCount.textContent = '0 devices';
+      return;
+    }
+
+    elements.badgeClientsCount.textContent = clients.length.toString();
+    elements.hotspotClientCount.textContent = `${clients.length} device${clients.length > 1 ? 's' : ''}`;
+
+    let html = '';
+    clients.forEach(c => {
+      html += `
+        <tr>
+          <td><strong>${c.hostname || 'Device'}</strong></td>
+          <td><code class="code">${c.ip || '--'}</code></td>
+          <td><code>${c.mac || '--'}</code></td>
+          <td><span class="badge-pill">${c.interface || 'wlan0'}</span></td>
+          <td><span class="status-indicator-pill active">${c.status || 'CONNECTED'}</span></td>
+        </tr>
+      `;
+    });
+    elements.clientsTableBody.innerHTML = html;
+  }
+
+  /* ==========================================================================
+     Network Interfaces Tab
+     ========================================================================== */
+
+  async function loadNetworkInterfaces() {
+    try {
+      const ifaces = await apiRequest('interfaces');
+      renderInterfacesTable(ifaces);
+    } catch (err) {
+      elements.interfacesTableBody.innerHTML = '<tr><td colspan="7" class="table-empty">Failed to load interfaces.</td></tr>';
+    }
+  }
+
+  function renderInterfacesTable(ifaces) {
+    if (!Array.isArray(ifaces) || ifaces.length === 0) {
+      elements.interfacesTableBody.innerHTML = '<tr><td colspan="7" class="table-empty">No network interfaces detected.</td></tr>';
+      return;
+    }
+
+    let html = '';
+    ifaces.forEach(i => {
+      const isUp = i.state === 'UP';
+      const rxF = formatBytes(i.rx_bytes);
+      const txF = formatBytes(i.tx_bytes);
+
+      html += `
+        <tr>
+          <td><strong>${i.name}</strong></td>
+          <td><span class="badge-pill">${i.type}</span></td>
+          <td><span class="status-indicator-pill ${isUp ? 'active' : ''}">${i.state}</span></td>
+          <td><code>${i.ipv4 && i.ipv4 !== 'null' ? i.ipv4 : '—'}</code></td>
+          <td><code>${i.ipv6 && i.ipv6 !== 'null' ? i.ipv6 : '—'}</code></td>
+          <td>${rxF.val} ${rxF.unit}</td>
+          <td>${txF.val} ${txF.unit}</td>
+        </tr>
+      `;
+    });
+    elements.interfacesTableBody.innerHTML = html;
+  }
+
+  /* ==========================================================================
+     Service Logs Tab
+     ========================================================================== */
+
+  async function loadServiceLogs() {
+    elements.logContent.textContent = 'Loading logs...';
+    try {
+      const data = await apiRequest('logs');
+      if (data && Array.isArray(data.logs)) {
+        elements.logContent.textContent = data.logs.join('\n');
+        if (elements.logAutoscroll.checked) {
+          elements.logContent.scrollTop = elements.logContent.scrollHeight;
+        }
+      } else {
+        elements.logContent.textContent = 'No log entries available.';
+      }
+    } catch (err) {
+      elements.logContent.textContent = 'Error loading log file.';
+    }
+  }
+
+  /* ==========================================================================
+     Controls & Action Handlers
+     ========================================================================== */
+
+  const pendingToggles = {
+    'mobile-data': false,
+    'hotspot': false,
+    'usb-tether': false,
+    'airplane': false
+  };
+
+  async function handleToggle(endpoint, targetState, title) {
+    if (pendingToggles[endpoint]) return;
+    pendingToggles[endpoint] = true;
+
+    let toggleEl = null;
+    let descEl = null;
+    let btnEl = null;
+
+    if (endpoint === 'mobile-data') {
+      toggleEl = elements.toggleMobileData;
+      descEl = elements.mobileDataStateText;
+    } else if (endpoint === 'hotspot') {
+      toggleEl = elements.toggleHotspot;
+      descEl = elements.hotspotStateText;
+      btnEl = elements.btnToggleHotspot;
+    } else if (endpoint === 'usb-tether') {
+      toggleEl = elements.toggleUsbTether;
+      descEl = elements.usbStateText;
+      btnEl = elements.btnToggleUsb;
+    } else if (endpoint === 'airplane') {
+      toggleEl = elements.toggleAirplane;
+      descEl = elements.airplaneStateText;
+    }
+
+    const prevChecked = toggleEl ? !toggleEl.checked : (targetState !== 'on');
+    if (toggleEl) {
+      toggleEl.disabled = true;
+      toggleEl.checked = (targetState === 'on');
+    }
+    if (btnEl) btnEl.disabled = true;
+    if (descEl) descEl.textContent = 'Updating...';
+
+    showToast(`Sending request: ${title} -> ${targetState.toUpperCase()}...`, 'info');
+    try {
+      const res = await apiRequest(endpoint, 'POST', { state: targetState });
+      if (res && res.success) {
+        const isNowOn = res.status ? (res.status === 'enabled') : (targetState === 'on');
+        if (toggleEl) toggleEl.checked = isNowOn;
+        if (descEl) {
+          if (endpoint === 'mobile-data') descEl.textContent = isNowOn ? 'Connected' : 'Disconnected';
+          else if (endpoint === 'hotspot') descEl.textContent = isNowOn ? 'Broadcasting (ON)' : 'Disabled (OFF)';
+          else if (endpoint === 'usb-tether') descEl.textContent = isNowOn ? 'Connected (ON)' : 'Disconnected (OFF)';
+          else if (endpoint === 'airplane') descEl.textContent = isNowOn ? 'Active (ON)' : 'OFF';
+        }
+        showToast(`${title} successfully turned ${targetState.toUpperCase()}!`, 'success');
+        setTimeout(() => {
+          pendingToggles[endpoint] = false;
+          if (toggleEl) toggleEl.disabled = false;
+          if (btnEl) btnEl.disabled = false;
+          fetchOverallStatus();
+        }, 1200);
+      } else {
+        if (toggleEl) toggleEl.checked = prevChecked;
+        pendingToggles[endpoint] = false;
+        if (toggleEl) toggleEl.disabled = false;
+        if (btnEl) btnEl.disabled = false;
+        showToast(`Failed: ${(res && res.error) ? res.error : 'Operation failed'}`, 'error');
+        fetchOverallStatus();
+      }
+    } catch (e) {
+      if (toggleEl) toggleEl.checked = prevChecked;
+      pendingToggles[endpoint] = false;
+      if (toggleEl) toggleEl.disabled = false;
+      if (btnEl) btnEl.disabled = false;
+      showToast(`Error connecting to modem service: ${e.message}`, 'error');
+      fetchOverallStatus();
+    }
+  }
+
+  function setupControlListeners() {
+    // Mobile Data switch
+    elements.toggleMobileData.addEventListener('change', (e) => {
+      const state = e.target.checked ? 'on' : 'off';
+      handleToggle('mobile-data', state, 'Mobile Data');
+    });
+
+    // Hotspot switch & button
+    elements.toggleHotspot.addEventListener('change', (e) => {
+      const state = e.target.checked ? 'on' : 'off';
+      handleToggle('hotspot', state, 'Wi-Fi Hotspot');
+    });
+    elements.btnToggleHotspot.addEventListener('click', () => {
+      const state = elements.toggleHotspot.checked ? 'off' : 'on';
+      handleToggle('hotspot', state, 'Wi-Fi Hotspot');
+    });
+
+    // USB Tethering switch & button
+    elements.toggleUsbTether.addEventListener('change', (e) => {
+      const state = e.target.checked ? 'on' : 'off';
+      handleToggle('usb-tether', state, 'USB Tethering');
+    });
+    elements.btnToggleUsb.addEventListener('click', () => {
+      const state = elements.toggleUsbTether.checked ? 'off' : 'on';
+      handleToggle('usb-tether', state, 'USB Tethering');
+    });
+
+    // Airplane mode switch
+    elements.toggleAirplane.addEventListener('change', (e) => {
+      const state = e.target.checked ? 'on' : 'off';
+      handleToggle('airplane', state, 'Airplane Mode');
+    });
+
+    // Refresh buttons
+    elements.btnRefreshClients.addEventListener('click', loadConnectedClients);
+    elements.btnRefreshLogs.addEventListener('click', loadServiceLogs);
+
+    // Reboot modal controls (PRD Section 20)
+    elements.btnOpenRebootModal.addEventListener('click', () => {
+      elements.modalReboot.classList.add('active');
+    });
+    elements.btnCancelReboot.addEventListener('click', () => {
+      elements.modalReboot.classList.remove('active');
+    });
+    elements.btnConfirmReboot.addEventListener('click', async () => {
+      elements.modalReboot.classList.remove('active');
+      showToast('Initiating device reboot...', 'error');
+      try {
+        await apiRequest('reboot', 'POST', {});
+        showToast('Device is rebooting now. Web UI will reconnect once Android finishes boot.', 'info');
+      } catch (err) {
+        showToast('Reboot command sent.', 'info');
+      }
+    });
+  }
+
+  /* ==========================================================================
+     Tab Navigation (Desktop & Mobile)
+     ========================================================================== */
+
+  function switchTab(tabId) {
+    // Update active views
+    document.querySelectorAll('.tab-view').forEach(v => v.classList.remove('active'));
+    const targetView = document.getElementById(`view-${tabId}`);
+    if (targetView) targetView.classList.add('active');
+
+    // Update desktop nav buttons
+    document.querySelectorAll('.desktop-nav .nav-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-tab') === tabId);
+    });
+
+    // Update mobile nav buttons
+    document.querySelectorAll('.mobile-bottom-nav .mobile-nav-item').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-tab') === tabId);
+    });
+
+    // Load data specific to tabs
+    if (tabId === 'clients') loadConnectedClients();
+    if (tabId === 'interfaces') loadNetworkInterfaces();
+    if (tabId === 'logs') loadServiceLogs();
+
+    // Set URL hash
+    window.location.hash = tabId;
+  }
+
+  function setupNavigation() {
+    document.querySelectorAll('[data-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tab = btn.getAttribute('data-tab');
+        switchTab(tab);
+      });
+    });
+
+    // Handle initial hash in URL
+    const hash = window.location.hash.replace('#', '');
+    if (hash && document.getElementById(`view-${hash}`)) {
+      switchTab(hash);
+    }
+  }
+
+  /* ==========================================================================
+     Resource-Saving Background Visibility Handler (PRD Section 31)
+     ========================================================================== */
+
+  function setupVisibilityHandler() {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        // Tab is in background: slow down polling to save phone CPU & battery
+        clearInterval(pollTimer);
+        pollTimer = setInterval(fetchOverallStatus, 10000);
+      } else {
+        // Tab is active again: restore fast polling
+        clearInterval(pollTimer);
+        fetchOverallStatus();
+        pollTimer = setInterval(fetchOverallStatus, pollIntervalMs);
+      }
+    });
+  }
+
+  /* ==========================================================================
+     SMS INBOX MODULE
+     ========================================================================== */
+  let currentSmsBox = 'inbox';
+  let currentSmsData = [];
+  let currentSmsId = null;
+
+  function loadSMS(box) {
+    box = box || currentSmsBox;
+    currentSmsBox = box;
+
+    const list   = document.getElementById('sms-list');
+    const empty  = document.getElementById('sms-empty');
+    const loading = document.getElementById('sms-loading');
+
+    if (!list) return;
+
+    list.innerHTML = '';
+    empty.style.display = 'none';
+    loading.style.display = 'flex';
+
+    // Update pill active state
+    document.querySelectorAll('.pill-btn[data-box]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.box === box);
+    });
+
+    fetch(API_BASE + '/sms?box=' + box)
+      .then(r => r.json())
+      .then(data => {
+        loading.style.display = 'none';
+        if (!data.success || !data.messages || data.messages.length === 0) {
+          empty.style.display = 'flex';
+          updateSMSBadge(0);
+          return;
+        }
+        currentSmsData = data.messages;
+        renderSMSList(data.messages);
+        const unread = data.messages.filter(m => m.read === '0').length;
+        updateSMSBadge(unread);
+      })
+      .catch(() => {
+        loading.style.display = 'none';
+        empty.style.display = 'flex';
+      });
+  }
+
+  function updateSMSBadge(count) {
+    const badge  = document.getElementById('badge-sms-unread');
+    const mobile = document.getElementById('mobile-badge-sms');
+    if (badge)  { badge.textContent = count; badge.style.display = count > 0 ? '' : 'none'; }
+    if (mobile) { mobile.style.display = count > 0 ? 'flex' : 'none'; }
+  }
+
+  function renderSMSList(messages) {
+    const list  = document.getElementById('sms-list');
+    const empty = document.getElementById('sms-empty');
+    list.innerHTML = '';
+
+    if (messages.length === 0) { empty.style.display = 'flex'; return; }
+    empty.style.display = 'none';
+
+    messages.forEach(msg => {
+      const isSent   = msg.type === '2';
+      const isUnread = msg.read === '0' && !isSent;
+      const addr     = msg.address || 'Unknown';
+      const initial  = addr.replace(/[^a-zA-Z0-9]/g, '').charAt(0) || '#';
+      const dateMs   = parseInt(msg.date, 10);
+      const dateStr  = isNaN(dateMs) ? msg.date : formatSMSDate(dateMs);
+      const preview  = (msg.body || '').substring(0, 80);
+
+      const li = document.createElement('li');
+      li.className = 'sms-item' + (isUnread ? ' unread' : '');
+      li.dataset.id = msg.id;
+      li.innerHTML =
+        '<div class="sms-avatar' + (isSent ? ' sent' : '') + '">' + escapeHtml(initial) + '</div>' +
+        '<div class="sms-item-content">' +
+          '<div class="sms-item-meta">' +
+            '<span class="sms-item-sender">' + escapeHtml(addr) + '</span>' +
+            (isSent ? '<span class="sms-type-badge">Terkirim</span>' : '') +
+            '<span class="sms-item-time">' + dateStr + '</span>' +
+          '</div>' +
+          '<div class="sms-item-preview">' + escapeHtml(preview) + (msg.body && msg.body.length > 80 ? '…' : '') + '</div>' +
+        '</div>' +
+        '<button class="sms-item-del" title="Hapus" data-id="' + msg.id + '">' +
+          '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg>' +
+        '</button>';
+
+      li.addEventListener('click', function (e) {
+        if (e.target.closest('.sms-item-del')) return;
+        openSMSDetail(msg);
+      });
+      li.querySelector('.sms-item-del').addEventListener('click', function (e) {
+        e.stopPropagation();
+        confirmDeleteSMS(msg.id);
+      });
+
+      list.appendChild(li);
+    });
+  }
+
+  function formatSMSDate(ms) {
+    const d = new Date(ms);
+    const now = new Date();
+    const diffDays = Math.floor((now - d) / 86400000);
+    if (diffDays === 0) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (diffDays === 1) return 'Kemarin';
+    if (diffDays < 7)  return d.toLocaleDateString([], { weekday: 'short' });
+    return d.toLocaleDateString([], { day: '2-digit', month: 'short' });
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function openSMSDetail(msg) {
+    currentSmsId = msg.id;
+    const isSent   = msg.type === '2';
+    const addr     = msg.address || 'Unknown';
+    const initial  = addr.replace(/[^a-zA-Z0-9]/g, '').charAt(0) || '#';
+    const dateMs   = parseInt(msg.date, 10);
+    const dateStr  = isNaN(dateMs) ? msg.date : new Date(dateMs).toLocaleString();
+
+    document.getElementById('sms-detail-avatar').textContent  = initial.toUpperCase();
+    document.getElementById('sms-detail-address').textContent = addr;
+    document.getElementById('sms-detail-time').textContent    = dateStr + (isSent ? '  · Terkirim' : '  · Masuk');
+    document.getElementById('sms-detail-body').textContent    = msg.body || '';
+    document.getElementById('sms-detail-overlay').style.display = 'flex';
+  }
+
+  function closeSMSDetail() {
+    document.getElementById('sms-detail-overlay').style.display = 'none';
+    currentSmsId = null;
+  }
+
+  function confirmDeleteSMS(id) {
+    if (!id) return;
+    if (!confirm('Hapus SMS ini? Tindakan tidak dapat dibatalkan.')) return;
+    deleteSMS(id);
+  }
+
+  function deleteSMS(id) {
+    fetch(API_BASE + '/sms-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: String(id) })
+    })
+    .then(r => r.json())
+    .then(data => {
+      if (data.success) {
+        closeSMSDetail();
+        // Remove from DOM immediately for snappy UX
+        const item = document.querySelector('.sms-item[data-id="' + id + '"]');
+        if (item) item.remove();
+        // Update data array
+        currentSmsData = currentSmsData.filter(m => m.id !== String(id));
+        if (currentSmsData.length === 0) {
+          document.getElementById('sms-empty').style.display = 'flex';
+        }
+        const unread = currentSmsData.filter(m => m.read === '0').length;
+        updateSMSBadge(unread);
+      } else {
+        alert('Gagal menghapus SMS: ' + (data.error || 'Unknown error'));
+      }
+    })
+    .catch(() => alert('Gagal menghapus SMS. Periksa koneksi.'));
+  }
+
+  function setupSMSListeners() {
+    // Pill buttons
+    document.querySelectorAll('.pill-btn[data-box]').forEach(btn => {
+      btn.addEventListener('click', () => loadSMS(btn.dataset.box));
+    });
+    // Refresh button
+    const btnRefresh = document.getElementById('btn-refresh-sms');
+    if (btnRefresh) btnRefresh.addEventListener('click', () => loadSMS(currentSmsBox));
+    // Detail close buttons
+    const close1 = document.getElementById('sms-detail-close');
+    const close2 = document.getElementById('sms-detail-close2');
+    if (close1) close1.addEventListener('click', closeSMSDetail);
+    if (close2) close2.addEventListener('click', closeSMSDetail);
+    // Detail delete button
+    const delBtn = document.getElementById('sms-detail-delete');
+    if (delBtn) delBtn.addEventListener('click', () => { if (currentSmsId) confirmDeleteSMS(currentSmsId); });
+    // Close overlay on backdrop click
+    const overlay = document.getElementById('sms-detail-overlay');
+    if (overlay) overlay.addEventListener('click', e => { if (e.target === overlay) closeSMSDetail(); });
+  }
+
+  /* ==========================================================================
+     Initialization
+     ========================================================================== */
+
+  function init() {
+    setupNavigation();
+    setupControlListeners();
+    setupVisibilityHandler();
+    setupSMSListeners();
+
+    // Load SMS when SMS tab is activated
+    document.querySelectorAll('[data-tab="sms"]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (currentSmsData.length === 0) loadSMS('inbox');
+      });
+    });
+
+    // Initial data fetch
+    fetchOverallStatus();
+    loadConnectedClients();
+
+    // Periodic polling loop
+    pollTimer = setInterval(fetchOverallStatus, pollIntervalMs);
+  }
+
+  // Start when DOM is ready
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+
+})();
