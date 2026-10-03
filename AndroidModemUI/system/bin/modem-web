@@ -1,0 +1,232 @@
+#!/system/bin/sh
+##########################################################################################
+# Universal Android Modem Web Server Daemon: modem-web  v1.7
+# Manages the BusyBox HTTP server lifecycle for the Modem Web UI.
+##########################################################################################
+
+##########################################################################################
+# RESOLVE MODULE DIRECTORY - must work regardless of how/where this script is called
+##########################################################################################
+SELF="$0"
+# Resolve symlinks
+while [ -L "$SELF" ]; do
+    SELF=$(readlink "$SELF")
+done
+SCRIPT_DIR=$(cd "$(dirname "$SELF")" && pwd)
+
+# modem-web lives in <MODDIR>/system/bin/ → go up two levels
+MODDIR=$(cd "$SCRIPT_DIR/../.." && pwd)
+
+# Validate; try known absolute paths as fallback
+if [ ! -d "$MODDIR/web" ]; then
+    for try_dir in \
+        "/data/adb/modules/android-modem-ui" \
+        "/data/adb/modem-ui"; do
+        if [ -d "$try_dir/web" ]; then
+            MODDIR="$try_dir"
+            break
+        fi
+    done
+fi
+
+DATA_DIR="/data/adb/modem-ui"
+CONFIG_FILE="$DATA_DIR/modem.conf"
+PID_FILE="$DATA_DIR/modem-web.pid"
+LOG_FILE="$DATA_DIR/modem-web.log"
+
+mkdir -p "$DATA_DIR" 2>/dev/null
+chmod 777 "$DATA_DIR" 2>/dev/null
+touch "$LOG_FILE" 2>/dev/null
+chmod 666 "$LOG_FILE" 2>/dev/null
+
+log_msg() {
+    local level="$1"
+    local msg="$2"
+    local entry="[$(date '+%Y-%m-%d %H:%M:%S')] [$level] $msg"
+    echo "$entry" >> "$LOG_FILE" 2>/dev/null
+    echo "$entry" >> "/cache/modem-web.log" 2>/dev/null
+    echo "$entry"
+}
+
+##########################################################################################
+# 1. Load Configuration
+##########################################################################################
+PORT=8080
+BIND_ADDRESS=0.0.0.0
+POLL_INTERVAL=2000
+LOG_LEVEL=INFO
+
+# Load from data dir first (user-editable), fall back to module config
+if [ -f "$CONFIG_FILE" ]; then
+    . "$CONFIG_FILE"
+elif [ -f "$MODDIR/config/modem.conf" ]; then
+    . "$MODDIR/config/modem.conf"
+fi
+
+##########################################################################################
+# 2. Locate BusyBox binary
+##########################################################################################
+BUSYBOX=""
+for bb in \
+    /data/adb/magisk/busybox \
+    /data/adb/ksu/bin/busybox \
+    /data/adb/ap/bin/busybox \
+    /data/adb/modules/busybox-ndk/system/xbin/busybox \
+    /data/adb/modules/busybox-ndk/system/bin/busybox \
+    /system/xbin/busybox \
+    /system/bin/busybox \
+    "$(which busybox 2>/dev/null)"; do
+    if [ -n "$bb" ] && [ -x "$bb" ]; then
+        # Verify it supports httpd
+        if "$bb" httpd --help 2>&1 | grep -q -i "listen\|port\|httpd" 2>/dev/null || \
+           "$bb" 2>&1 | grep -q "httpd" 2>/dev/null; then
+            BUSYBOX="$bb"
+            break
+        fi
+        # Accept anyway if help check inconclusive
+        BUSYBOX="$bb"
+        break
+    fi
+done
+
+if [ -z "$BUSYBOX" ]; then
+    log_msg "ERROR" "BusyBox binary not found. Cannot start web server."
+    exit 1
+fi
+
+##########################################################################################
+# 3. Locate Web Document Root
+##########################################################################################
+WEB_ROOT="$MODDIR/web"
+
+if [ ! -d "$WEB_ROOT" ]; then
+    log_msg "ERROR" "Web root not found at $WEB_ROOT. MODDIR=$MODDIR"
+    exit 1
+fi
+
+# Ensure CGI is executable
+chmod -R 755 "$WEB_ROOT/cgi-bin/" 2>/dev/null
+chmod 755 "$MODDIR/system/bin/"* 2>/dev/null
+
+##########################################################################################
+# 4. Locate httpd.conf - ONLY use the bundled one in module config; never DATA_DIR
+##########################################################################################
+CONF_FILE="$MODDIR/config/httpd.conf"
+if [ ! -f "$CONF_FILE" ]; then
+    CONF_FILE="/data/adb/modules/android-modem-ui/config/httpd.conf"
+fi
+# If still missing, write a minimal inline conf
+if [ ! -f "$CONF_FILE" ]; then
+    CONF_FILE="$DATA_DIR/httpd.conf"
+    cat > "$CONF_FILE" << 'EOF'
+I:index.html
+.html:text/html; charset=utf-8
+.css:text/css; charset=utf-8
+.js:application/javascript; charset=utf-8
+.json:application/json; charset=utf-8
+.svg:image/svg+xml
+.png:image/png
+.ico:image/x-icon
+A:*
+EOF
+fi
+
+# Export PATH so CGI scripts can find modemctl
+export PATH="$MODDIR/system/bin:/data/adb/modules/android-modem-ui/system/bin:/data/adb/magisk:/system/bin:/system/xbin:$PATH"
+export MODDIR="$MODDIR"
+
+ACTION="${1:-status}"
+
+##########################################################################################
+# ACTION HANDLERS
+##########################################################################################
+do_start() {
+    # Kill any stale instance first
+    if [ -f "$PID_FILE" ]; then
+        OLD_PID=$(cat "$PID_FILE" 2>/dev/null)
+        if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+            log_msg "WARN" "modem-web already running (PID $OLD_PID) at http://${BIND_ADDRESS}:${PORT}"
+            return 0
+        fi
+        rm -f "$PID_FILE"
+    fi
+    # Kill any orphaned httpd on our port
+    pkill -f "busybox httpd.*${PORT}" 2>/dev/null
+    pkill -f "httpd.*${PORT}" 2>/dev/null
+    sleep 0.5
+
+    log_msg "INFO" "Starting modem-web: busybox=$BUSYBOX port=${PORT} webroot=$WEB_ROOT conf=$CONF_FILE"
+
+    # Open firewall for our port
+    iptables -I INPUT 1 -p tcp --dport "${PORT}" -j ACCEPT 2>/dev/null || true
+
+    # Launch httpd in foreground mode, backgrounded via nohup
+    nohup "$BUSYBOX" httpd -f \
+        -p "${BIND_ADDRESS}:${PORT}" \
+        -h "$WEB_ROOT" \
+        -c "$CONF_FILE" \
+        >> "$LOG_FILE" 2>&1 &
+    SERVER_PID=$!
+
+    sleep 2
+
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+        echo "$SERVER_PID" > "$PID_FILE"
+        log_msg "INFO" "modem-web STARTED (PID=$SERVER_PID) → http://${BIND_ADDRESS}:${PORT}"
+        return 0
+    else
+        log_msg "ERROR" "httpd process died immediately. Check $LOG_FILE for details."
+        # Show last few lines of log for diagnosis
+        tail -10 "$LOG_FILE" 2>/dev/null | while read line; do
+            log_msg "DEBUG" "httpd-stderr: $line"
+        done
+        return 1
+    fi
+}
+
+case "$ACTION" in
+    start)
+        do_start
+        ;;
+
+    stop)
+        log_msg "INFO" "Stopping modem-web..."
+        if [ -f "$PID_FILE" ]; then
+            PID=$(cat "$PID_FILE" 2>/dev/null)
+            if [ -n "$PID" ]; then
+                kill -TERM "$PID" 2>/dev/null
+                sleep 1
+                kill -9 "$PID" 2>/dev/null
+            fi
+            rm -f "$PID_FILE"
+        fi
+        pkill -f "busybox httpd.*${PORT}" 2>/dev/null
+        log_msg "INFO" "modem-web stopped."
+        ;;
+
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+
+    status)
+        if [ -f "$PID_FILE" ]; then
+            PID=$(cat "$PID_FILE" 2>/dev/null)
+            if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+                echo "modem-web RUNNING (PID=$PID) at http://${BIND_ADDRESS}:${PORT}"
+                echo "MODDIR: $MODDIR"
+                echo "WEB_ROOT: $WEB_ROOT"
+                echo "BUSYBOX: $BUSYBOX"
+                exit 0
+            fi
+        fi
+        echo "modem-web STOPPED."
+        exit 1
+        ;;
+
+    *)
+        echo "Usage: modem-web {start|stop|restart|status}"
+        exit 1
+        ;;
+esac

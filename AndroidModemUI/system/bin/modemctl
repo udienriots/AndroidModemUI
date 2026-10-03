@@ -1,0 +1,1299 @@
+#!/bin/sh
+##########################################################################################
+# Universal Android Modem Command Abstraction Layer: modemctl
+# Version: 1.0 (Android 13 Custom ROM & Linux Compatibility)
+# Provides whitelisted, structured access to device telephony, tethering & network controls.
+##########################################################################################
+
+export PATH="/data/adb/magisk:/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/sbin:/bin:/usr/bin:$PATH"
+
+LOG_FILE="/data/adb/modem-ui/modem-web.log"
+CONFIG_FILE="/data/adb/modem-ui/modem.conf"
+[ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
+
+# Ensure log directory exists if running with root
+[ -d "/data/adb/modem-ui" ] || mkdir -p /data/adb/modem-ui 2>/dev/null
+
+log_event() {
+    local level="$1"
+    local message="$2"
+    # Never log sensitive keywords
+    case "$message" in
+        *password*|*psk*|*pin*|*pwd*) message="[REDACTED SENSITIVE DATA]" ;;
+    esac
+    local entry="[$(date '+%Y-%m-%d %H:%M:%S')] [$level] $message"
+    echo "$entry" >> "$LOG_FILE" 2>/dev/null
+    echo "$entry" >> "/cache/modem-web.log" 2>/dev/null
+    echo "$entry" >> "/data/local/tmp/modem-web.log" 2>/dev/null
+}
+
+# Determine if running in Android environment
+IS_ANDROID=0
+if command -v getprop >/dev/null 2>&1; then
+    IS_ANDROID=1
+fi
+
+# Check root privilege (PRD Section 29)
+check_root() {
+    # If not running on Android, allow mock testing without root
+    if [ "$IS_ANDROID" -ne 1 ]; then
+        return 0
+    fi
+    if [ "$(id -u)" != "0" ]; then
+        return 1
+    fi
+    return 0
+}
+
+# Whitelist validation helper
+sanitize_arg() {
+    echo "$1" | tr -cd 'a-zA-Z0-9_-'
+}
+
+# Auto-detect a friendly SSID from the device model name
+# Used when HOTSPOT_SSID is empty in modem.conf
+get_device_ssid() {
+    if [ -n "$HOTSPOT_SSID" ]; then
+        echo "$HOTSPOT_SSID"
+        return
+    fi
+    local model=""
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        # Try Android props in priority order
+        model=$(getprop ro.product.model 2>/dev/null)
+        [ -z "$model" ] && model=$(getprop ro.product.name 2>/dev/null)
+        [ -z "$model" ] && model=$(getprop ro.product.device 2>/dev/null)
+        [ -z "$model" ] && model=$(getprop ro.build.product 2>/dev/null)
+    fi
+    # Sanitize: keep only alphanumeric, dash, space → replace spaces with dash → limit 28 chars
+    if [ -n "$model" ]; then
+        model=$(echo "$model" | sed 's/[^a-zA-Z0-9 _-]//g; s/  */ /g; s/ /-/g' | cut -c1-24)
+        echo "${model}-Modem"
+    else
+        echo "AndroidModem"
+    fi
+}
+
+##########################################################################################
+# CAPABILITIES (PRD Section 28)
+##########################################################################################
+get_capabilities() {
+    cat <<EOF
+{
+  "mobile_data": true,
+  "wifi_hotspot": true,
+  "usb_tether": true,
+  "airplane_mode": true,
+  "network_type_control": false,
+  "reboot": true
+}
+EOF
+}
+
+##########################################################################################
+# MOBILE DATA (PRD Section 12)
+##########################################################################################
+get_mobile_data_status() {
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        # 1. Primary check: Android global settings
+        local state=$(settings get global mobile_data 2>/dev/null | tr -d ' \r\n')
+        if [ "$state" = "0" ]; then
+            echo "disabled"
+            return 0
+        fi
+
+        # 2. Check multi-SIM / secondary settings if state was 0 on those
+        local sim0=$(settings get global mobile_data0 2>/dev/null | tr -d ' \r\n')
+        local sim1=$(settings get global mobile_data1 2>/dev/null | tr -d ' \r\n')
+        if [ "$sim0" = "0" ] && [ "$sim1" = "0" ]; then
+            echo "disabled"
+            return 0
+        fi
+
+        local sys_state=$(settings get system mobile_data 2>/dev/null | tr -d ' \r\n')
+        if [ "$sys_state" = "0" ]; then
+            echo "disabled"
+            return 0
+        fi
+
+        # 3. Check dumpsys connectivity for explicit user=false
+        local conn_dump=$(dumpsys connectivity 2>/dev/null | grep -i "Data enabled" | head -n 1)
+        if echo "$conn_dump" | grep -iq "user=false"; then
+            echo "disabled"
+            return 0
+        fi
+
+        # 4. Check persistent state flag from Web UI / modemctl
+        # If explicitly marked disabled, and radio does NOT have active connection (mDataConnectionState=2), confirm disabled
+        if [ -f "/data/adb/modem-ui/mobile_data_state" ]; then
+            local saved_state=$(cat /data/adb/modem-ui/mobile_data_state 2>/dev/null | tr -d ' \r\n')
+            if [ "$saved_state" = "disabled" ]; then
+                if ! dumpsys telephony.registry 2>/dev/null | grep -iq "mDataConnectionState=2"; then
+                    echo "disabled"
+                    return 0
+                fi
+            fi
+        fi
+
+        # 5. Check if settings or connectivity report enabled
+        if [ "$state" = "1" ] || [ "$sim0" = "1" ] || [ "$sim1" = "1" ] || [ "$sys_state" = "1" ]; then
+            echo "enabled"
+            return 0
+        fi
+
+        if echo "$conn_dump" | grep -iq "user=true"; then
+            echo "enabled"
+            return 0
+        fi
+
+        # 6. Fallback: check telephony registry for active data connection
+        if dumpsys telephony.registry 2>/dev/null | grep -iq "mDataConnectionState=2"; then
+            echo "enabled"
+        else
+            echo "disabled"
+        fi
+    else
+        # Mock / Linux fallback
+        if [ -f "/data/adb/modem-ui/mobile_data_state" ]; then
+            cat "/data/adb/modem-ui/mobile_data_state"
+        elif [ -f "/tmp/mock_mobile_data" ]; then
+            cat "/tmp/mock_mobile_data"
+        else
+            echo "enabled"
+        fi
+    fi
+}
+
+set_mobile_data() {
+    local target=$(sanitize_arg "$1")
+    if ! check_root; then
+        echo '{"success": false, "error": "Root access is required. Please install Magisk."}'
+        return 1
+    fi
+
+    log_event "INFO" "Request to change mobile data to: $target"
+
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        [ -d "/data/adb/modem-ui" ] || mkdir -p /data/adb/modem-ui 2>/dev/null
+        if [ "$target" = "on" ] || [ "$target" = "1" ] || [ "$target" = "enable" ] || [ "$target" = "true" ]; then
+            # 1. Enable data at radio / telephony service layer
+            svc data enable 2>/dev/null
+            cmd telephony set-data-enabled true 2>/dev/null
+
+            # 2. Update Android settings database (Global, Multi-SIM slots, and System)
+            settings put global mobile_data 1 2>/dev/null
+            settings put global mobile_data0 1 2>/dev/null
+            settings put global mobile_data1 1 2>/dev/null
+            settings put system mobile_data 1 2>/dev/null
+
+            # 3. Record local state flag
+            echo "enabled" > /data/adb/modem-ui/mobile_data_state 2>/dev/null
+
+            sleep 1
+            local new_status=$(get_mobile_data_status)
+            log_event "INFO" "Mobile data state successfully changed to: $new_status"
+            echo "{\"success\": true, \"status\": \"$new_status\"}"
+        elif [ "$target" = "off" ] || [ "$target" = "0" ] || [ "$target" = "disable" ] || [ "$target" = "false" ]; then
+            # 1. Disable data at radio / telephony service layer
+            svc data disable 2>/dev/null
+            cmd telephony set-data-enabled false 2>/dev/null
+
+            # 2. Update Android settings database (Global, Multi-SIM slots, and System)
+            settings put global mobile_data 0 2>/dev/null
+            settings put global mobile_data0 0 2>/dev/null
+            settings put global mobile_data1 0 2>/dev/null
+            settings put system mobile_data 0 2>/dev/null
+
+            # 3. Record local state flag
+            echo "disabled" > /data/adb/modem-ui/mobile_data_state 2>/dev/null
+
+            sleep 1
+            local new_status=$(get_mobile_data_status)
+            log_event "INFO" "Mobile data state successfully changed to: $new_status"
+            echo "{\"success\": true, \"status\": \"$new_status\"}"
+        else
+            echo '{"success": false, "error": "Invalid argument for mobile-data. Use on or off."}'
+            return 1
+        fi
+    else
+        # Mock mode for testing / desktop development
+        [ -d "/data/adb/modem-ui" ] || mkdir -p /data/adb/modem-ui 2>/dev/null
+        if [ "$target" = "on" ] || [ "$target" = "1" ] || [ "$target" = "enable" ] || [ "$target" = "true" ]; then
+            [ -d "/data/adb/modem-ui" ] && echo "enabled" > /data/adb/modem-ui/mobile_data_state 2>/dev/null
+            echo "enabled" > /tmp/mock_mobile_data 2>/dev/null
+            echo '{"success": true, "status": "enabled"}'
+        else
+            [ -d "/data/adb/modem-ui" ] && echo "disabled" > /data/adb/modem-ui/mobile_data_state 2>/dev/null
+            echo "disabled" > /tmp/mock_mobile_data 2>/dev/null
+            echo '{"success": true, "status": "disabled"}'
+        fi
+    fi
+}
+
+##########################################################################################
+# WI-FI HOTSPOT (PRD Section 13, 14)
+##########################################################################################
+get_hotspot_status() {
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        # 1. Active tethering IP assignment on any wireless/AP interface (192.168.43.x or 192.168.50.x)
+        if ip -4 addr show 2>/dev/null | grep -qE "inet 192\.168\.(43|50)\."; then
+            echo "enabled"
+            return 0
+        fi
+
+        # 2. Dumpsys wifi SoftAP enabled states (state 13 = WIFI_AP_STATE_ENABLED)
+        if dumpsys wifi 2>/dev/null | grep -iqE "(mWifiApState\s*=\s*13|mSoftApState\s*=\s*13|curState=TetheredState|curState=SoftApActiveState)"; then
+            echo "enabled"
+            return 0
+        fi
+
+        # 3. Dumpsys tethering service: check if a wireless interface is actually in tethered list
+        if dumpsys tethering 2>/dev/null | grep -A 2 -i "Tethered:" | grep -qiE "(wlan[0-9]|ap[0-9]|softap[0-9])"; then
+            echo "enabled"
+            return 0
+        fi
+
+        echo "disabled"
+    else
+        if [ -f "/tmp/mock_hotspot" ]; then
+            cat "/tmp/mock_hotspot"
+        else
+            echo "disabled"
+        fi
+    fi
+}
+
+##########################################################################################
+# HOTSPOT GATEWAY - Alias-Only (192.168.43.1 as secondary IP for Web UI access)
+##########################################################################################
+detect_ap_iface() {
+    # 1. Interface yang sedang di-tether dari dumpsys
+    local tiface=$(dumpsys tethering 2>/dev/null | grep -A 2 -i "Tethered:" | grep -oE "(wlan[0-9]+|ap[0-9]+|softap[0-9]+)" | head -n 1)
+    if [ -n "$tiface" ] && [ -d "/sys/class/net/$tiface" ]; then
+        echo "$tiface"
+        return 0
+    fi
+
+    # 2. Interface yang sudah punya IP 192.168.x.x
+    local ipiface=$(ip -o -4 addr show 2>/dev/null | grep -E "inet 192\.168\." | awk '{print $2}' | head -n 1)
+    if [ -n "$ipiface" ] && [ -d "/sys/class/net/$ipiface" ]; then
+        echo "$ipiface"
+        return 0
+    fi
+
+    # 3. Kandidat interface SoftAP dari dumpsys wifi
+    local wiface=$(dumpsys wifi 2>/dev/null | grep -iE "(mInterfaceName|curIfaceName|SoftAp.*iface)" | grep -oE "(wlan[0-9]+|ap[0-9]+|softap[0-9]+)" | head -n 1)
+    if [ -n "$wiface" ] && [ -d "/sys/class/net/$wiface" ]; then
+        echo "$wiface"
+        return 0
+    fi
+
+    # 4. Fallback umum
+    for cand in ap0 wlan1 wlan0 softap0; do
+        [ -d "/sys/class/net/$cand" ] && echo "$cand" && return 0
+    done
+
+    echo "wlan0"
+}
+
+setup_hotspot_gateway() {
+    # PENDEKATAN AMAN: Hanya tambahkan alias IP 192.168.43.1 ke interface SoftAP
+    # TIDAK menyentuh DHCP, iptables, atau routing bawaan Android
+    # Internet dan gateway asli Android tetap berfungsi normal
+    local iface=$(detect_ap_iface)
+    log_event "INFO" "Adding alias IP 192.168.43.1 to $iface for Web UI access..."
+
+    # Cek apakah alias sudah ada
+    if ip -4 addr show dev "$iface" 2>/dev/null | grep -q "192.168.43.1"; then
+        log_event "INFO" "Alias 192.168.43.1 already present on $iface."
+        return 0
+    fi
+
+    # Tambahkan alias IP (tidak menghapus IP Android yang sudah ada)
+    ip addr add 192.168.43.1/24 broadcast 192.168.43.255 dev "$iface" 2>/dev/null
+    local rc=$?
+    if [ "$rc" -eq 0 ]; then
+        log_event "INFO" "Alias 192.168.43.1 added to $iface. Web UI: http://192.168.43.1:8080"
+    else
+        log_event "WARN" "Could not add alias 192.168.43.1 to $iface (already set or permission denied). rc=$rc"
+    fi
+
+    # Pastikan kernel forwarding aktif
+    echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
+}
+
+teardown_hotspot_gateway() {
+    local iface=$(detect_ap_iface)
+    ip addr del 192.168.43.1/24 dev "$iface" 2>/dev/null
+    log_event "INFO" "Alias 192.168.43.1 removed from $iface."
+}
+
+set_hotspot() {
+    local target=$(sanitize_arg "$1")
+    if ! check_root; then
+        echo '{"success": false, "error": "Root access is required."}'
+        return 1
+    fi
+
+    log_event "INFO" "Request to change Wi-Fi hotspot to: $target"
+
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        if [ "$target" = "on" ] || [ "$target" = "1" ] || [ "$target" = "enable" ]; then
+            # 1. Essential LineageOS 20 (Android 13) and kernel network flags
+            settings put global tether_offload_disabled 1 2>/dev/null
+            settings put global tether_dun_required 0 2>/dev/null
+            echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
+
+            # 2. Disable client Wi-Fi STA only if client Wi-Fi is actively enabled
+            if [ "$(settings get global wifi_on 2>/dev/null)" = "1" ]; then
+                log_event "INFO" "Disabling client Wi-Fi STA to allow SoftAP..."
+                svc wifi disable 2>/dev/null
+                sleep 1
+            fi
+
+            # 3. Android Native Tethering API (Primary): cmd connectivity / cmd tethering
+            # Official Android mechanism linking cellular uplink to AP interface
+            log_event "INFO" "Triggering Android Tethering Service (cmd connectivity / cmd tethering)..."
+            cmd connectivity start-tethering wifi 2>/dev/null ||             cmd tethering start-tethering wifi 2>/dev/null ||             svc wifi hotspot enable 2>/dev/null
+            sleep 2
+
+            # 4. Android 13 (LineageOS 20) Fallback: IWifiManager.startTetheredHotspot (method 64)
+            if [ "$(get_hotspot_status)" != "enabled" ]; then
+                log_event "INFO" "Invoking Android 13 startTetheredHotspot (method 64)..."
+                service call wifi 64 i32 0 s16 "com.android.shell" >/dev/null 2>&1 ||                 service call wifi 64 i32 0 s16 "android" >/dev/null 2>&1
+                sleep 2
+            fi
+
+            # 5. Probing alternative modern Android Binder codes
+            if [ "$(get_hotspot_status)" != "enabled" ]; then
+                log_event "INFO" "Probing modern Binder codes (63, 47, 55, 68)..."
+                for code in 63 47 55 68; do
+                    service call wifi "$code" i32 0 s16 "com.android.shell" >/dev/null 2>&1 ||                     service call wifi "$code" i32 0 s16 "android" >/dev/null 2>&1 ||                     service call wifi "$code" >/dev/null 2>&1
+                    sleep 1
+                    if [ "$(get_hotspot_status)" = "enabled" ]; then
+                        log_event "INFO" "Hotspot enabled via Binder transaction code $code"
+                        break
+                    fi
+                done
+            fi
+
+            # 6. Direct cmd wifi start-softap with credentials (Android 11-14)
+            if [ "$(get_hotspot_status)" != "enabled" ]; then
+                local ssid="$(get_device_ssid)"
+                local pass="${HOTSPOT_KEY:-12345678}"
+                local sec="${HOTSPOT_SECURITY:-wpa2}"
+                log_event "INFO" "Attempting cmd wifi start-softap ($ssid)..."
+                if [ -n "$pass" ] && [ "$sec" != "open" ]; then
+                    cmd wifi start-softap "$ssid" "$sec" "$pass" -b 2 >/dev/null 2>&1
+                else
+                    cmd wifi start-softap "$ssid" open -b 2 >/dev/null 2>&1
+                fi
+                sleep 2
+            fi
+
+            # 7. Legacy fallback for Android 5.1/ColorOS: method 34
+            if [ "$(get_hotspot_status)" != "enabled" ]; then
+                log_event "INFO" "Probing legacy Binder codes (34, 33, 35, 36, 29)..."
+                for code in 34 33 35 36 30 29; do
+                    service call wifi "$code" i32 0 i32 1 >/dev/null 2>&1
+                    sleep 1
+                    if [ "$(get_hotspot_status)" = "enabled" ]; then
+                        log_event "INFO" "Hotspot activated via legacy Binder code $code"
+                        break
+                    fi
+                done
+            fi
+
+            # 8. UI intent toggle as ultimate fallback if still not enabled
+            if [ "$(get_hotspot_status)" != "enabled" ]; then
+                log_event "INFO" "Triggering TetherSettings UI toggle fallback..."
+                am start -a android.settings.TETHER_SETTINGS 2>/dev/null ||                 am start -n com.android.settings/.TetherSettings 2>/dev/null
+                sleep 1
+                input keyevent 20 2>/dev/null  # DPAD_DOWN
+                input keyevent 66 2>/dev/null  # DPAD_CENTER / ENTER
+                sleep 0.5
+                input keyevent 4 2>/dev/null   # BACK (dismiss settings UI)
+                sleep 2
+            fi
+
+            # 9. Service init fallback
+            if [ "$(get_hotspot_status)" != "enabled" ]; then
+                start hostapd 2>/dev/null
+            fi
+
+        elif [ "$target" = "off" ] || [ "$target" = "0" ] || [ "$target" = "disable" ]; then
+            # 1. Stop softap and tethering via official commands
+            cmd connectivity stop-tethering wifi 2>/dev/null
+            cmd tethering stop-tethering wifi 2>/dev/null
+            svc wifi hotspot disable 2>/dev/null
+            cmd wifi stop-softap 2>/dev/null
+
+            # 2. Android 13 stopSoftAp (method 65)
+            service call wifi 65 >/dev/null 2>&1
+            service call wifi 65 i32 0 >/dev/null 2>&1
+
+            # 3. Alternative Android 11/12/14 stop codes
+            for code in 49 57 66 69; do
+                service call wifi "$code" >/dev/null 2>&1
+            done
+
+            # 4. Legacy Android 5.1 code 34 disable
+            service call wifi 34 i32 0 i32 0 >/dev/null 2>&1
+
+            # 5. Terminate hostapd daemon if active
+            stop hostapd 2>/dev/null
+            killall -9 hostapd 2>/dev/null
+
+            # 6. Flush and bring down AP interfaces
+            for aiface in wlan1 ap0 softap0; do
+                ip link set "$aiface" down 2>/dev/null
+            done
+
+            teardown_hotspot_gateway
+        else
+            echo '{"success": false, "error": "Invalid argument for hotspot. Use on or off."}'
+            return 1
+        fi
+
+        sleep 1
+        local new_status=$(get_hotspot_status)
+        if [ "$new_status" = "enabled" ]; then
+            setup_hotspot_gateway
+        fi
+        log_event "INFO" "Wi-Fi hotspot state is now: $new_status"
+        echo "{\"success\": true, \"status\": \"$new_status\", \"gateway\": \"192.168.43.1\"}"
+    else
+        if [ "$target" = "on" ] || [ "$target" = "1" ]; then
+            echo "enabled" > /tmp/mock_hotspot
+            echo '{"success": true, "status": "enabled"}'
+        else
+            echo "disabled" > /tmp/mock_hotspot
+            echo '{"success": true, "status": "disabled"}'
+        fi
+    fi
+}
+
+##########################################################################################
+# USB TETHERING (PRD Section 15)
+##########################################################################################
+detect_usb_tether_iface() {
+    # Dynamically search available USB / RNDIS interfaces (PRD Section 15)
+    for iface in rndis0 usb0 rndis1 usb1; do
+        if [ -d "/sys/class/net/$iface" ]; then
+            echo "$iface"
+            return 0
+        fi
+    done
+    echo ""
+}
+
+get_usb_tether_status() {
+    local iface=$(detect_usb_tether_iface)
+    if [ -n "$iface" ]; then
+        if ip link show "$iface" 2>/dev/null | grep -q "state UP"; then
+            echo "enabled"
+            return
+        fi
+    fi
+
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        local usb_config=$(getprop sys.usb.config)
+        local usb_state=$(getprop sys.usb.state)
+        case "$usb_config$usb_state" in
+            *rndis*) echo "enabled" ;;
+            *) echo "disabled" ;;
+        esac
+    else
+        if [ -f "/tmp/mock_usb_tether" ]; then
+            cat "/tmp/mock_usb_tether"
+        else
+            echo "disabled"
+        fi
+    fi
+}
+
+set_usb_tether() {
+    local target=$(sanitize_arg "$1")
+    if ! check_root; then
+        echo '{"success": false, "error": "Root access is required."}'
+        return 1
+    fi
+
+    log_event "INFO" "Request to change USB tethering to: $target"
+
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        if [ "$target" = "on" ] || [ "$target" = "1" ] || [ "$target" = "enable" ]; then
+            cmd connectivity start-tethering usb 2>/dev/null || setprop sys.usb.config rndis,adb 2>/dev/null
+        elif [ "$target" = "off" ] || [ "$target" = "0" ] || [ "$target" = "disable" ]; then
+            cmd connectivity stop-tethering usb 2>/dev/null || setprop sys.usb.config adb 2>/dev/null
+        else
+            echo '{"success": false, "error": "Invalid argument for usb-tether. Use on or off."}'
+            return 1
+        fi
+
+        sleep 1
+        local new_status=$(get_usb_tether_status)
+        local iface=$(detect_usb_tether_iface)
+        log_event "INFO" "USB tethering state is now: $new_status (interface: ${iface:-none})"
+        echo "{\"success\": true, \"status\": \"$new_status\", \"interface\": \"${iface:-none}\"}"
+    else
+        if [ "$target" = "on" ] || [ "$target" = "1" ]; then
+            echo "enabled" > /tmp/mock_usb_tether
+            echo '{"success": true, "status": "enabled", "interface": "rndis0"}'
+        else
+            echo "disabled" > /tmp/mock_usb_tether
+            echo '{"success": true, "status": "disabled", "interface": "none"}'
+        fi
+    fi
+}
+
+##########################################################################################
+# AIRPLANE MODE (PRD Section 26)
+##########################################################################################
+get_airplane_status() {
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        local st=$(settings get global airplane_mode_on 2>/dev/null)
+        if [ "$st" = "1" ]; then
+            echo "enabled"
+        else
+            echo "disabled"
+        fi
+    else
+        if [ -f "/tmp/mock_airplane" ]; then
+            cat "/tmp/mock_airplane"
+        else
+            echo "disabled"
+        fi
+    fi
+}
+
+set_airplane() {
+    local target=$(sanitize_arg "$1")
+    if ! check_root; then
+        echo '{"success": false, "error": "Root access is required."}'
+        return 1
+    fi
+
+    log_event "INFO" "Request to change Airplane mode to: $target"
+
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        # Ensure airplane mode only affects cellular radios, leaving Wi-Fi and Hotspot intact
+        settings put global airplane_mode_radios "cell,nfc,wimax" 2>/dev/null
+        settings put global airplane_mode_toggleable_radios "wifi,bluetooth" 2>/dev/null
+
+        local was_hotspot_on=$(get_hotspot_status)
+
+        if [ "$target" = "on" ] || [ "$target" = "1" ] || [ "$target" = "enable" ] || [ "$target" = "true" ]; then
+            cmd connectivity set-airplane-mode enabled 2>/dev/null || {
+                settings put global airplane_mode_on 1
+                am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true 2>/dev/null
+            }
+        else
+            cmd connectivity set-airplane-mode disabled 2>/dev/null || {
+                settings put global airplane_mode_on 0
+                am broadcast -a android.intent.action.AIRPLANE_MODE --ez state false 2>/dev/null
+            }
+        fi
+
+        sleep 1
+
+        # If Hotspot was previously active, ensure it stays active
+        if [ "$was_hotspot_on" = "enabled" ]; then
+            if [ "$(get_hotspot_status)" != "enabled" ]; then
+                log_event "INFO" "Restoring Wi-Fi hotspot after airplane mode toggle..."
+                set_hotspot "on" >/dev/null 2>&1
+            fi
+        fi
+
+        local new_status=$(get_airplane_status)
+        echo "{\"success\": true, \"status\": \"$new_status\"}"
+    else
+        if [ "$target" = "on" ] || [ "$target" = "1" ] || [ "$target" = "enable" ] || [ "$target" = "true" ]; then
+            echo "enabled" > /tmp/mock_airplane
+            echo '{"success": true, "status": "enabled"}'
+        else
+            echo "disabled" > /tmp/mock_airplane
+            echo '{"success": true, "status": "disabled"}'
+        fi
+    fi
+}
+
+##########################################################################################
+# REBOOT (PRD Section 20)
+##########################################################################################
+do_reboot() {
+    if ! check_root; then
+        echo '{"success": false, "error": "Root access is required."}'
+        return 1
+    fi
+
+    log_event "WARN" "Device reboot initiated via Web UI."
+    echo '{"success": true, "message": "Reboot initiated. Device will restart shortly."}'
+
+    (
+        sleep 2
+        if [ "$IS_ANDROID" -eq 1 ]; then
+            /system/bin/reboot || svc power reboot || setprop sys.powerctl reboot
+        else
+            log_event "INFO" "Mock reboot triggered (non-Android)."
+        fi
+    ) &
+}
+
+##########################################################################################
+# CELLULAR & SIGNAL MONITORING (PRD Section 9, 10, 11)
+##########################################################################################
+get_cellular_info() {
+    local operator="Unknown"
+    local mcc_mnc="N/A"
+    local sim_state="ABSENT"
+    local network_type="Unknown"
+    local signal_dbm="N/A"
+    local signal_level=0
+    local signal_asu="N/A"
+    local data_connected=false
+    local mobile_ip="N/A"
+
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        sim_state=$(getprop gsm.sim.state | cut -d, -f1 | tr -d ' \r\n')
+        [ -z "$sim_state" ] && sim_state="UNKNOWN"
+
+        operator=$(getprop gsm.sim.operator.alpha | cut -d, -f1 | tr -d '\r\n')
+        [ -z "$operator" ] && operator=$(getprop gsm.operator.alpha | cut -d, -f1 | tr -d '\r\n')
+        [ -z "$operator" ] && operator="N/A"
+
+        mcc_mnc=$(getprop gsm.sim.operator.numeric | cut -d, -f1 | tr -d '\r\n')
+        [ -z "$mcc_mnc" ] && mcc_mnc=$(getprop gsm.operator.numeric | cut -d, -f1 | tr -d '\r\n')
+        [ -z "$mcc_mnc" ] && mcc_mnc="N/A"
+
+        # Detect Network Type (PRD Section 11)
+        local raw_net=$(getprop gsm.network.type | cut -d, -f1 | tr -d '\r\n')
+        case "$raw_net" in
+            *LTE*|*lte*) network_type="4G LTE" ;;
+            *HSPA*|*UMTS*|*3G*|*hspa*) network_type="3G" ;;
+            *EDGE*|*GPRS*|*2G*) network_type="2G" ;;
+            *NR*|*5G*) network_type="5G" ;;
+            *)
+                # Query dumpsys telephony.registry
+                local dump_net=$(dumpsys telephony.registry 2>/dev/null | grep -i "mDataNetworkType" | head -n 1)
+                case "$dump_net" in
+                    *LTE*|*13|*14|*19) network_type="4G LTE" ;;
+                    *3G*|*UMTS*|*HSPA*|*3|*8|*9|*10|*15) network_type="3G" ;;
+                    *EDGE*|*GPRS*|*1|*2) network_type="2G" ;;
+                    *) network_type="4G LTE" ;; # Default Qualcomm MSM8916 LTE modem
+                esac
+                ;;
+        esac
+
+        # Parse Signal Strength (PRD Section 10)
+        # Supports both Android 5.1/6.0/7.0 legacy positional format and modern key-value formats
+        local dump_sig=$(dumpsys telephony.registry 2>/dev/null | grep -iE "(mSignalStrength|mLteRsrp|mSignalStrengthLevel|mRssi)" | head -n 5)
+        local rsrp=""
+        local dbm=""
+        local asu=""
+        local lvl=""
+
+        # 1. Try modern key=value format (rsrp=-XX, mLteRsrp=-XX, level=X, mLevel=X)
+        rsrp=$(echo "$dump_sig" | grep -ioE "(mLteRsrp|rsrp)=-?[0-9]+" | head -n 1 | cut -d= -f2)
+        lvl=$(echo "$dump_sig" | grep -ioE "(mLevel|level|mSignalStrengthLevel)=[0-4]" | head -n 1 | cut -d= -f2)
+
+        if [ -n "$rsrp" ] && [ "$rsrp" != "2147483647" ] && [ "$rsrp" != "-1" ] && [ "$rsrp" -lt 0 ] 2>/dev/null; then
+            dbm="$rsrp dBm"
+            asu=$((rsrp + 140))
+        fi
+
+        # 2. Legacy Android 5.x/6.x/7.x positional SignalStrength: format
+        if [ -z "$dbm" ] && echo "$dump_sig" | grep -q "SignalStrength:"; then
+            local raw=$(echo "$dump_sig" | sed 's/.*SignalStrength:[[:space:]]*//' | tr -s ' ')
+            local f1=$(echo "$raw" | cut -d' ' -f1)  # gsmSignalStrength (0-31)
+            local f9=$(echo "$raw" | cut -d' ' -f9)  # lteRsrp (-140 to -44)
+            local flast=$(echo "$raw" | grep -oE '[0-4]$' | head -n 1) # last digit is level
+
+            [ -z "$lvl" ] && lvl="$flast"
+
+            if [ -n "$f9" ] && [ "$f9" != "2147483647" ] && [ "$f9" != "-1" ] && [ "$f9" -lt 0 ] 2>/dev/null; then
+                dbm="$f9 dBm"
+                asu=$((f9 + 140))
+            elif [ -n "$f1" ] && [ "$f1" -ge 0 ] && [ "$f1" -le 31 ] 2>/dev/null; then
+                local calc_dbm=$(( (2 * f1) - 113 ))
+                dbm="$calc_dbm dBm"
+                asu="$f1"
+            fi
+        fi
+
+        # 3. Level fallback from asu / dbm
+        if [ -z "$lvl" ] || [ "$lvl" -eq 0 ] 2>/dev/null; then
+            local num_dbm=$(echo "$dbm" | grep -oE -- '-?[0-9]+' | head -n 1)
+            if [ -n "$num_dbm" ] && [ "$num_dbm" -lt 0 ] 2>/dev/null; then
+                if [ "$num_dbm" -ge -85 ]; then lvl=4;
+                elif [ "$num_dbm" -ge -95 ]; then lvl=3;
+                elif [ "$num_dbm" -ge -105 ]; then lvl=2;
+                elif [ "$num_dbm" -ge -115 ]; then lvl=1;
+                else lvl=0; fi
+            else
+                lvl=0
+            fi
+        fi
+
+        signal_dbm="${dbm:-N/A}"
+        signal_asu="${asu:-N/A}"
+        signal_level=${lvl:-0}
+
+        # Mobile Data State
+        if [ "$(get_mobile_data_status)" = "enabled" ]; then
+            data_connected=true
+        fi
+
+        # Find mobile cellular interface IP (rmnet*, ccmni*, etc.)
+        for iface in rmnet_data0 rmnet0 ccmni0 pdp0; do
+            local ip=$(ip -4 addr show "$iface" 2>/dev/null | grep -oE "inet [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+" | head -n 1 | cut -d' ' -f2)
+            if [ -n "$ip" ]; then
+                mobile_ip="$ip"
+                break
+            fi
+        done
+    else
+        # Mock values for testing / desktop development
+        sim_state="READY"
+        operator="Telkomsel (Mock 4G)"
+        mcc_mnc="51010"
+        network_type="4G LTE"
+        signal_dbm="-87 dBm"
+        signal_asu="53"
+        signal_level=3
+        data_connected=true
+        mobile_ip="10.144.68.21"
+    fi
+
+    cat <<EOF
+{
+  "sim_state": "$sim_state",
+  "operator": "$operator",
+  "mcc_mnc": "$mcc_mnc",
+  "network_type": "$network_type",
+  "signal_dbm": "$signal_dbm",
+  "signal_asu": "$signal_asu",
+  "signal_level": ${signal_level:-0},
+  "data_connected": ${data_connected:-false},
+  "mobile_ip": "$mobile_ip"
+}
+EOF
+}
+
+##########################################################################################
+# NETWORK INTERFACES (PRD Section 16)
+##########################################################################################
+get_interfaces() {
+    echo "["
+    local first=1
+    for ifpath in /sys/class/net/*; do
+        [ -e "$ifpath" ] || continue
+        local name=$(basename "$ifpath")
+        local state="DOWN"
+        if [ -f "$ifpath/operstate" ]; then
+            state=$(cat "$ifpath/operstate" | tr 'a-z' 'A-Z')
+        fi
+        [ "$state" = "UNKNOWN" ] && state="UP"
+
+        local rx_bytes=0
+        local tx_bytes=0
+        [ -f "$ifpath/statistics/rx_bytes" ] && rx_bytes=$(cat "$ifpath/statistics/rx_bytes")
+        [ -f "$ifpath/statistics/tx_bytes" ] && tx_bytes=$(cat "$ifpath/statistics/tx_bytes")
+
+        local ipv4=$(ip -4 addr show "$name" 2>/dev/null | grep -oE "inet [0-9.]+/[0-9]+" | awk '{print $2}' | head -n 1)
+        local ipv6=$(ip -6 addr show "$name" 2>/dev/null | grep -oE "inet6 [0-9a-f:]+/[0-9]+" | awk '{print $2}' | head -n 1)
+
+        local type="other"
+        case "$name" in
+            wlan*|ap*|softap*) type="wifi" ;;
+            rmnet*|ccmni*|pdp*) type="cellular" ;;
+            rndis*|usb*) type="usb" ;;
+            lo) type="loopback" ;;
+        esac
+
+        [ "$first" -eq 0 ] && echo ","
+        first=0
+
+        cat <<EOF
+  {
+    "name": "$name",
+    "state": "$state",
+    "type": "$type",
+    "ipv4": "${ipv4:-null}",
+    "ipv6": "${ipv6:-null}",
+    "rx_bytes": $rx_bytes,
+    "tx_bytes": $tx_bytes
+  }
+EOF
+    done
+    echo "]"
+}
+
+##########################################################################################
+# CONNECTED CLIENTS (PRD Section 17)
+##########################################################################################
+get_connected_clients() {
+    echo "["
+    local first=1
+    local count=0
+
+    # Read ARP / Neighbor table
+    local neighbors=$(ip neigh show 2>/dev/null)
+    if [ -z "$neighbors" ] && [ -f "/proc/net/arp" ]; then
+        neighbors=$(tail -n +2 /proc/net/arp | awk '{print $1 " dev " $6 " lladdr " $4 " " $3}')
+    fi
+
+    # Loop through entries
+    echo "$neighbors" | while read -r line; do
+        [ -z "$line" ] && continue
+        local ip=$(echo "$line" | grep -oE "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+")
+        local mac=$(echo "$line" | grep -oE "([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
+        local dev=$(echo "$line" | grep -oE "dev [^ ]+" | awk '{print $2}')
+        local state=$(echo "$line" | grep -oE "(REACHABLE|STALE|DELAY|PROBE)")
+
+        # Only list clients on wireless or USB tether interfaces
+        case "$dev" in
+            wlan*|ap*|rndis*|usb*|softap*)
+                if [ -n "$ip" ] && [ -n "$mac" ] && [ "$mac" != "00:00:00:00:00:00" ]; then
+                    count=$((count + 1))
+                    [ "$count" -gt 1 ] && echo ","
+                    cat <<EOF
+  {
+    "ip": "$ip",
+    "mac": "$mac",
+    "interface": "$dev",
+    "hostname": "Client-$count",
+    "status": "${state:-CONNECTED}"
+  }
+EOF
+                fi
+                ;;
+        esac
+    done
+
+    # If mock mode on desktop Linux and no wifi hotspot clients
+    if [ "$IS_ANDROID" -eq 0 ] && [ "$count" -eq 0 ]; then
+        cat <<EOF
+  {
+    "ip": "192.168.43.14",
+    "mac": "8c:f5:a3:2b:81:4e",
+    "interface": "wlan0",
+    "hostname": "Windows-PC-Laptop",
+    "status": "REACHABLE"
+  },
+  {
+    "ip": "192.168.43.52",
+    "mac": "a4:c3:f0:19:3d:72",
+    "interface": "wlan0",
+    "hostname": "iPhone-13",
+    "status": "REACHABLE"
+  }
+EOF
+    fi
+    echo "]"
+}
+
+##########################################################################################
+# SYSTEM HARDWARE & MONITORING (PRD Section 9, 19)
+##########################################################################################
+get_system_info() {
+    local model="Universal Android"
+    local android_ver="13"
+    local kernel_ver=$(uname -r)
+    local arch=$(uname -m)
+    local magisk_ver="v26.4 (Magisk)"
+    local uptime_sec=0
+    local uptime_str="0m"
+    local cpu_usage=0
+    local ram_total=0
+    local ram_used=0
+    local ram_free=0
+    local ram_percent=0
+    local storage_total="16G"
+    local storage_used="8G"
+    local storage_free="8G"
+    local storage_percent=50
+    local batt_level=100
+    local batt_status="Discharging"
+    local batt_temp="32.0"
+
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        model=$(getprop ro.product.model)
+        [ -z "$model" ] && model="Universal Androidf"
+        android_ver=$(getprop ro.build.version.release)
+        arch=$(getprop ro.product.cpu.abi)
+        [ -z "$arch" ] && arch=$(uname -m)
+
+        if command -v magisk >/dev/null 2>&1; then
+            magisk_ver=$(magisk -v 2>/dev/null || echo "Active")
+        fi
+
+        # Battery
+        if [ -f "/sys/class/power_supply/battery/capacity" ]; then
+            batt_level=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null | tr -d ' \r\n')
+        fi
+        if [ -f "/sys/class/power_supply/battery/status" ]; then
+            batt_status=$(cat /sys/class/power_supply/battery/status 2>/dev/null | tr -d '\r\n')
+        fi
+        if [ -f "/sys/class/power_supply/battery/temp" ]; then
+            local raw_t=$(cat /sys/class/power_supply/battery/temp 2>/dev/null | tr -d ' \r\n')
+            if [ -n "$raw_t" ] && [ "$raw_t" -gt 0 ] 2>/dev/null; then
+                if [ "$raw_t" -gt 1000 ]; then
+                    raw_t=$((raw_t / 100))
+                fi
+                local int_t=$((raw_t / 10))
+                local dec_t=$((raw_t % 10))
+                batt_temp="${int_t}.${dec_t}"
+            fi
+        fi
+    else
+        # Mock / Linux battery
+        if [ -f "/sys/class/power_supply/BAT0/capacity" ]; then
+            batt_level=$(cat /sys/class/power_supply/BAT0/capacity 2>/dev/null | tr -d ' \r\n')
+            batt_status=$(cat /sys/class/power_supply/BAT0/status 2>/dev/null | tr -d '\r\n')
+        fi
+    fi
+
+    # Uptime
+    if [ -f "/proc/uptime" ]; then
+        uptime_sec=$(cut -d. -f1 /proc/uptime 2>/dev/null | tr -d ' \r\n')
+        uptime_sec=${uptime_sec:-0}
+        local days=$((uptime_sec / 86400))
+        local hours=$(( (uptime_sec % 86400) / 3600 ))
+        local mins=$(( (uptime_sec % 3600) / 60 ))
+        if [ "$days" -gt 0 ]; then
+            uptime_str="${days}d ${hours}h ${mins}m"
+        elif [ "$hours" -gt 0 ]; then
+            uptime_str="${hours}h ${mins}m"
+        else
+            uptime_str="${mins}m"
+        fi
+    fi
+
+    # RAM Info
+    if [ -f "/proc/meminfo" ]; then
+        local mem_tot=$(grep -i "MemTotal" /proc/meminfo 2>/dev/null | tr -s ' ' | cut -d' ' -f2 | tr -d ' \r\n')
+        local mem_avail=$(grep -i "MemAvailable" /proc/meminfo 2>/dev/null | tr -s ' ' | cut -d' ' -f2 | tr -d ' \r\n')
+        if [ -z "$mem_avail" ] || [ "$mem_avail" = "0" ]; then
+            local mem_free=$(grep -i "MemFree" /proc/meminfo 2>/dev/null | tr -s ' ' | cut -d' ' -f2 | tr -d ' \r\n')
+            local mem_buf=$(grep -i "Buffers" /proc/meminfo 2>/dev/null | tr -s ' ' | cut -d' ' -f2 | tr -d ' \r\n')
+            local mem_cached=$(grep -i "^Cached" /proc/meminfo 2>/dev/null | tr -s ' ' | cut -d' ' -f2 | tr -d ' \r\n')
+            mem_free=${mem_free:-0}; mem_buf=${mem_buf:-0}; mem_cached=${mem_cached:-0}
+            mem_avail=$((mem_free + mem_buf + mem_cached))
+        fi
+        mem_tot=${mem_tot:-0}; mem_avail=${mem_avail:-0}
+        ram_total=$((mem_tot / 1024))
+        local ram_avail_mb=$((mem_avail / 1024))
+        ram_used=$((ram_total - ram_avail_mb))
+        [ "$ram_used" -lt 0 ] && ram_used=0
+        if [ "$ram_total" -gt 0 ]; then
+            ram_percent=$(( (ram_used * 100) / ram_total ))
+        fi
+    fi
+
+    # Storage Info
+    local df_out=$(df -h /data 2>/dev/null | tail -n 1 | tr -s ' ')
+    [ -z "$df_out" ] && df_out=$(df -h / 2>/dev/null | tail -n 1 | tr -s ' ')
+    if [ -n "$df_out" ]; then
+        storage_total=$(echo "$df_out" | cut -d' ' -f2)
+        storage_used=$(echo "$df_out" | cut -d' ' -f3)
+        storage_free=$(echo "$df_out" | cut -d' ' -f4)
+        storage_percent=$(echo "$df_out" | cut -d' ' -f5 | tr -d '% \r\n')
+    fi
+
+    # CPU Usage (approximate from /proc/stat)
+    if [ -f "/proc/stat" ]; then
+        local cpu_line=$(grep "^cpu " /proc/stat 2>/dev/null | tr -s ' ')
+        local u=$(echo "$cpu_line" | cut -d' ' -f2)
+        local n=$(echo "$cpu_line" | cut -d' ' -f3)
+        local s=$(echo "$cpu_line" | cut -d' ' -f4)
+        local i=$(echo "$cpu_line" | cut -d' ' -f5)
+        u=${u:-0}; n=${n:-0}; s=${s:-0}; i=${i:-0}
+        local total=$((u + n + s + i))
+        local busy=$((u + n + s))
+        if [ "$total" -gt 0 ]; then
+            cpu_usage=$(( (busy * 100) / total ))
+        fi
+    fi
+
+    cat <<EOF
+{
+  "model": "$model",
+  "android_version": "$android_ver",
+  "kernel_version": "$kernel_ver",
+  "architecture": "$arch",
+  "magisk_version": "$magisk_ver",
+  "uptime_seconds": ${uptime_sec:-0},
+  "uptime_formatted": "$uptime_str",
+  "cpu_usage_percent": ${cpu_usage:-0},
+  "ram_total_mb": ${ram_total:-0},
+  "ram_used_mb": ${ram_used:-0},
+  "ram_percent": ${ram_percent:-0},
+  "storage_total": "${storage_total:-0G}",
+  "storage_used": "${storage_used:-0G}",
+  "storage_free": "${storage_free:-0G}",
+  "storage_percent": ${storage_percent:-0},
+  "battery_level": ${batt_level:-100},
+  "battery_status": "$batt_status",
+  "battery_temp_c": "$batt_temp"
+}
+EOF
+}
+
+##########################################################################################
+# OVERALL STATUS (PRD Section 9, 26)
+##########################################################################################
+get_overall_status() {
+    # Calculate total RX and TX bytes across all interfaces
+    local total_rx=0
+    local total_tx=0
+    for stats in /sys/class/net/*/statistics; do
+        if [ -f "$stats/rx_bytes" ]; then
+            local r=$(cat "$stats/rx_bytes" 2>/dev/null || echo 0)
+            local t=$(cat "$stats/tx_bytes" 2>/dev/null || echo 0)
+            total_rx=$((total_rx + r))
+            total_tx=$((total_tx + t))
+        fi
+    done
+
+    # Default IP
+    local def_ip=$(ip route get 8.8.8.8 2>/dev/null | grep -oE "src [0-9.]+" | head -n 1 | cut -d' ' -f2)
+    [ -z "$def_ip" ] && def_ip=$(ip -4 addr show 2>/dev/null | grep -oE "inet [0-9.]+" | grep -v "127.0.0.1" | head -n 1 | cut -d' ' -f2)
+
+    local hotspot_st=$(get_hotspot_status)
+    local usb_st=$(get_usb_tether_status)
+    local airplane_st=$(get_airplane_status)
+    local mobile_data_st=$(get_mobile_data_status)
+    local now_epoch=$(date +%s)
+
+    cat <<EOF
+{
+  "timestamp": $now_epoch,
+  "device_ip": "${def_ip:-192.168.43.1}",
+  "mobile_data_status": "$mobile_data_st",
+  "hotspot_status": "$hotspot_st",
+  "usb_tether_status": "$usb_st",
+  "airplane_status": "$airplane_st",
+  "total_rx_bytes": $total_rx,
+  "total_tx_bytes": $total_tx,
+  "cellular": $(get_cellular_info),
+  "system": $(get_system_info),
+  "capabilities": $(get_capabilities)
+}
+EOF
+}
+
+##########################################################################################
+# LOGS (PRD Section 22)
+##########################################################################################
+get_logs() {
+    echo "{\"success\": true, \"logs\": ["
+    local target_log=""
+    for f in "$LOG_FILE" "/cache/modem-web.log" "/data/local/tmp/modem-web.log"; do
+        if [ -s "$f" ]; then
+            target_log="$f"
+            break
+        fi
+    done
+    if [ -n "$target_log" ]; then
+        local first=1
+        tail -n 100 "$target_log" | while IFS= read -r line; do
+            # Sanitize JSON string characters
+            line=$(echo "$line" | sed 's/\\/\\\\/g; s/"/\\"/g')
+            [ "$first" -eq 0 ] && echo ","
+            first=0
+            printf '  "%s"' "$line"
+        done
+    else
+        printf '  "Log file is empty or not yet generated."'
+    fi
+    echo ""
+    echo "]}"
+}
+
+##########################################################################################
+# SMS INBOX (Android Content Provider: content://sms)
+##########################################################################################
+json_escape() {
+    # Escape a string for safe embedding in JSON
+    echo "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/ /g' | tr -d '\000-\011\013-\037'
+}
+
+get_sms() {
+    local box="${1:-inbox}"   # inbox | sent | all
+    local limit=50
+
+    # Map friendly name to Android SMS type value
+    local type_filter=""
+    case "$box" in
+        inbox)   type_filter="1" ;;
+        sent)    type_filter="2" ;;
+        all|*)   type_filter="" ;;
+    esac
+
+    if [ "$IS_ANDROID" -ne 1 ]; then
+        # Mock data for dev testing
+        echo '{"success":true,"box":"inbox","total":2,"messages":[{"id":"1","address":"+628123456789","body":"Test SMS dari operator","date":"1727979600000","read":"1","type":"1"},{"id":"2","address":"+628987654321","body":"Paket internet Anda habis","date":"1727979000000","read":"0","type":"1"}]}'
+        return 0
+    fi
+
+    # Build content query arguments
+    local where_clause=""
+    [ -n "$type_filter" ] && where_clause="--where \"type=$type_filter\""
+
+    # Read SMS via Android content provider (requires root or READ_SMS permission)
+    local raw_out
+    if [ -n "$type_filter" ]; then
+        raw_out=$(content query --uri content://sms --projection _id,address,body,date,read,type \
+                  --where "type=$type_filter" \
+                  --sort "date DESC" 2>/dev/null | head -n "$limit")
+    else
+        raw_out=$(content query --uri content://sms --projection _id,address,body,date,read,type \
+                  --sort "date DESC" 2>/dev/null | head -n "$limit")
+    fi
+
+    if [ -z "$raw_out" ]; then
+        # Try with am broadcast fallback (some ROMs block content directly)
+        raw_out=$(content query --uri content://sms/inbox --projection _id,address,body,date,read,type \
+                  --sort "date DESC" 2>/dev/null | head -n "$limit")
+    fi
+
+    # Begin JSON output
+    printf '{"success":true,"box":"%s","messages":[' "$box"
+    local first=1
+    local count=0
+
+    echo "$raw_out" | while IFS= read -r row; do
+        # Each row looks like: Row: N _id=X, address=Y, body=Z, date=T, read=R, type=TY
+        [ -z "$row" ] && continue
+        echo "$row" | grep -q "^Row:" || continue
+
+        local id    ; id=$(echo "$row"     | grep -oE '_id=[^,]+' | cut -d= -f2 | tr -d ' ')
+        local addr  ; addr=$(echo "$row"   | grep -oE 'address=[^,]+' | cut -d= -f2 | tr -d ' ')
+        local date  ; date=$(echo "$row"   | grep -oE 'date=[^,]+' | cut -d= -f2 | tr -d ' ')
+        local read  ; read=$(echo "$row"   | grep -oE 'read=[^,]+' | cut -d= -f2 | tr -d ' ')
+        local type  ; type=$(echo "$row"   | grep -oE 'type=[^,]+' | cut -d= -f2 | tr -d ' ')
+        # Body may contain commas — extract everything after "body="
+        local body  ; body=$(echo "$row"   | sed 's/.*body=//; s/, date=.*//')
+
+        # Skip empty rows
+        [ -z "$id" ] && continue
+
+        local esc_addr ; esc_addr=$(json_escape "$addr")
+        local esc_body ; esc_body=$(json_escape "$body")
+
+        [ "$first" -eq 0 ] && printf ','
+        first=0
+        printf '{"id":"%s","address":"%s","body":"%s","date":"%s","read":"%s","type":"%s"}' \
+               "$id" "$esc_addr" "$esc_body" "$date" "$read" "$type"
+        count=$((count + 1))
+    done
+
+    printf ']}'
+}
+
+delete_sms() {
+    local sms_id=$(echo "$1" | tr -cd '0-9')
+    if [ -z "$sms_id" ]; then
+        echo '{"success":false,"error":"SMS id is required"}'
+        return 1
+    fi
+    if [ "$IS_ANDROID" -ne 1 ]; then
+        echo "{\"success\":true,\"deleted\":\"$sms_id\"}"
+        return 0
+    fi
+    local result
+    result=$(content delete --uri "content://sms/$sms_id" 2>&1)
+    local rc=$?
+    if [ "$rc" -eq 0 ]; then
+        log_event "INFO" "SMS id=$sms_id deleted."
+        echo "{\"success\":true,\"deleted\":\"$sms_id\"}"
+    else
+        local err ; err=$(json_escape "$result")
+        echo "{\"success\":false,\"error\":\"$err\"}"
+    fi
+}
+
+##########################################################################################
+# MAIN DISPATCHER (PRD Section 27)
+##########################################################################################
+CMD="$1"
+ARG="$2"
+
+case "$CMD" in
+    status)
+        get_overall_status
+        ;;
+    network)
+        get_cellular_info
+        ;;
+    interfaces)
+        get_interfaces
+        ;;
+    hotspot)
+        if [ -z "$ARG" ] || [ "$ARG" = "status" ]; then
+            st=$(get_hotspot_status)
+            echo "{\"success\": true, \"status\": \"$st\", \"ssid\": \"$(get_device_ssid)\", \"band\": \"2.4 GHz\", \"security\": \"WPA2-PSK\", \"gateway\": \"192.168.43.1\"}"
+        else
+            set_hotspot "$ARG"
+        fi
+        ;;
+    setup-gateway)
+        setup_hotspot_gateway
+        echo '{"success": true, "gateway": "192.168.43.1"}'
+        ;;
+    teardown-gateway)
+        teardown_hotspot_gateway
+        echo '{"success": true}'
+        ;;
+    usb-tether)
+        if [ -z "$ARG" ] || [ "$ARG" = "status" ]; then
+            st=$(get_usb_tether_status)
+            iface=$(detect_usb_tether_iface)
+            echo "{\"success\": true, \"status\": \"$st\", \"interface\": \"${iface:-none}\"}"
+        else
+            set_usb_tether "$ARG"
+        fi
+        ;;
+    mobile-data)
+        if [ -z "$ARG" ] || [ "$ARG" = "status" ]; then
+            st=$(get_mobile_data_status)
+            echo "{\"success\": true, \"status\": \"$st\"}"
+        else
+            set_mobile_data "$ARG"
+        fi
+        ;;
+    airplane)
+        if [ -z "$ARG" ] || [ "$ARG" = "status" ]; then
+            st=$(get_airplane_status)
+            echo "{\"success\": true, \"status\": \"$st\"}"
+        else
+            set_airplane "$ARG"
+        fi
+        ;;
+    clients)
+        get_connected_clients
+        ;;
+    system)
+        get_system_info
+        ;;
+    capabilities)
+        get_capabilities
+        ;;
+    logs)
+        get_logs
+        ;;
+    sms)
+        get_sms "$ARG"
+        ;;
+    sms-delete)
+        delete_sms "$ARG"
+        ;;
+    reboot)
+        do_reboot
+        ;;
+    *)
+        echo "{\"success\": false, \"error\": \"Unknown command: $CMD. Available: status, network, interfaces, hotspot, usb-tether, mobile-data, airplane, clients, system, logs, sms, sms-delete, reboot\"}"
+        exit 1
+        ;;
+esac

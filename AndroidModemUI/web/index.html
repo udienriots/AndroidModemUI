@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Universal Android Modem UI</title>
+  <meta name="description" content="Offline web control interface for Android Android 13 Custom ROM Modem and Router Magisk Module.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Top Navigation Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+          <path d="M1.42 9a16 16 0 0 1 21.16 0"></path>
+          <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+          <line x1="12" y1="20" x2="12.01" y2="20"></line>
+        </svg>
+      </div>
+      <div class="brand-info">
+        <h1 class="brand-title">Android Modem</h1>
+        <span class="brand-sub">Android 13 Router</span>
+      </div>
+    </div>
+
+    <!-- Quick Status Bar -->
+    <div class="header-status">
+      <div class="status-chip" id="chip-sim">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="8" y1="6" x2="8" y2="8"/><line x1="12" y1="6" x2="12" y2="8"/><line x1="16" y1="6" x2="16" y2="8"/></svg>
+        <span id="header-operator">Detecting...</span>
+      </div>
+
+      <div class="status-chip" id="chip-signal" title="Signal Strength">
+        <div class="mini-signal-bars" id="header-signal-bars">
+          <span class="bar bar-1"></span>
+          <span class="bar bar-2"></span>
+          <span class="bar bar-3"></span>
+          <span class="bar bar-4"></span>
+        </div>
+        <span id="header-signal-val">-- dBm</span>
+      </div>
+
+      <div class="status-chip" id="chip-battery">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="16" height="10" rx="2" ry="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>
+        <span id="header-battery">--%</span>
+      </div>
+
+      <div class="status-chip pulse-badge" id="chip-online">
+        <span class="pulse-dot"></span>
+        <span id="header-online-text">Online</span>
+      </div>
+    </div>
+
+    <!-- Desktop Navigation Links -->
+    <nav class="desktop-nav">
+      <button class="nav-btn active" data-tab="dashboard">Dashboard</button>
+      <button class="nav-btn" data-tab="network">Cellular</button>
+      <button class="nav-btn" data-tab="tethering">Tethering</button>
+      <button class="nav-btn" data-tab="clients">Clients <span class="badge" id="badge-clients-count">0</span></button>
+      <button class="nav-btn" data-tab="interfaces">Interfaces</button>
+      <button class="nav-btn" data-tab="system">System</button>
+      <button class="nav-btn" data-tab="logs">Logs</button>
+      <button class="nav-btn" data-tab="sms">SMS <span class="badge badge-red" id="badge-sms-unread" style="display:none">0</span></button>
+    </nav>
+  </header>
+
+  <!-- Main Container for Views -->
+  <main class="main-content">
+    
+    <!-- TAB 1: DASHBOARD -->
+    <section id="view-dashboard" class="tab-view active">
+      
+      <!-- Traffic Hero Card -->
+      <div class="card hero-traffic-card">
+        <div class="card-header">
+          <div class="card-title-group">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <h2 class="card-title">Real-Time Traffic Monitor</h2>
+          </div>
+          <span class="live-indicator"><span class="pulse-dot green"></span> Live</span>
+        </div>
+
+        <div class="traffic-metrics-grid">
+          <!-- Download Speed -->
+          <div class="traffic-metric dl">
+            <div class="metric-icon dl">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
+            </div>
+            <div class="metric-data">
+              <span class="metric-label">Download Speed</span>
+              <div class="metric-value-wrap">
+                <span class="metric-number" id="speed-dl-val">0.0</span>
+                <span class="metric-unit" id="speed-dl-unit">Mbps</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Upload Speed -->
+          <div class="traffic-metric ul">
+            <div class="metric-icon ul">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>
+            </div>
+            <div class="metric-data">
+              <span class="metric-label">Upload Speed</span>
+              <div class="metric-value-wrap">
+                <span class="metric-number" id="speed-ul-val">0.0</span>
+                <span class="metric-unit" id="speed-ul-unit">Mbps</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Total Data Transferred -->
+          <div class="traffic-metric total">
+            <div class="metric-icon total">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+            </div>
+            <div class="metric-data">
+              <span class="metric-label">Session Data Transferred</span>
+              <div class="metric-value-wrap">
+                <span class="metric-number" id="traffic-total-val">0.0</span>
+                <span class="metric-unit" id="traffic-total-unit">MB</span>
+              </div>
+              <span class="metric-sub" id="traffic-session-breakdown">RX: 0 MB · TX: 0 MB</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Canvas Chart -->
+        <div class="chart-container">
+          <canvas id="traffic-chart" width="800" height="150"></canvas>
+        </div>
+      </div>
+
+      <!-- Quick Controls & Cellular Overview Grid -->
+      <div class="dashboard-grid">
+        
+        <!-- Quick Switches Card -->
+        <div class="card controls-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect><line x1="1" y1="10" x2="23" y2="10"></line></svg>
+              <h2 class="card-title">Quick Controls</h2>
+            </div>
+          </div>
+
+          <div class="switches-list">
+            <!-- Mobile Data Toggle -->
+            <div class="switch-row" id="row-mobile-data">
+              <div class="switch-info">
+                <div class="switch-icon blue">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path></svg>
+                </div>
+                <div>
+                  <span class="switch-title">Mobile Data</span>
+                  <span class="switch-desc" id="mobile-data-state-text">Checking state...</span>
+                </div>
+              </div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="toggle-mobile-data">
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <!-- Wi-Fi Hotspot Toggle -->
+            <div class="switch-row" id="row-hotspot">
+              <div class="switch-info">
+                <div class="switch-icon green">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
+                </div>
+                <div>
+                  <span class="switch-title">Wi-Fi Hotspot</span>
+                  <span class="switch-desc" id="hotspot-state-text">Checking state...</span>
+                </div>
+              </div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="toggle-hotspot">
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <!-- USB Tethering Toggle -->
+            <div class="switch-row" id="row-usb-tether">
+              <div class="switch-info">
+                <div class="switch-icon purple">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line></svg>
+                </div>
+                <div>
+                  <span class="switch-title">USB Tethering</span>
+                  <span class="switch-desc" id="usb-state-text">Checking state...</span>
+                </div>
+              </div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="toggle-usb-tether">
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <!-- Airplane Mode Toggle -->
+            <div class="switch-row" id="row-airplane">
+              <div class="switch-info">
+                <div class="switch-icon amber">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+                </div>
+                <div>
+                  <span class="switch-title">Airplane Mode</span>
+                  <span class="switch-desc" id="airplane-state-text">OFF</span>
+                </div>
+              </div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="toggle-airplane">
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Cellular Status Card -->
+        <div class="card cellular-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20h.01"></path><path d="M7 20v-4"></path><path d="M12 20v-8"></path><path d="M17 20V8"></path><path d="M22 4v16"></path></svg>
+              <h2 class="card-title">Cellular Signal & SIM</h2>
+            </div>
+            <span class="network-badge" id="dash-network-type">4G LTE</span>
+          </div>
+
+          <div class="signal-visual-box">
+            <div class="signal-gauge">
+              <div class="signal-dbm-display">
+                <span class="dbm-number" id="dash-signal-dbm">--</span>
+                <span class="dbm-label">dBm</span>
+              </div>
+              <div class="signal-strength-bars-large" id="dash-signal-bars">
+                <div class="bar bar-1"></div>
+                <div class="bar bar-2"></div>
+                <div class="bar bar-3"></div>
+                <div class="bar bar-4"></div>
+                <div class="bar bar-5"></div>
+              </div>
+              <span class="signal-quality-text" id="dash-signal-quality">Reading Signal...</span>
+            </div>
+          </div>
+
+          <div class="info-table">
+            <div class="info-row">
+              <span class="info-label">Operator:</span>
+              <span class="info-value" id="dash-operator">--</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">MCC / MNC:</span>
+              <span class="info-value" id="dash-mcc-mnc">--</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">SIM Status:</span>
+              <span class="info-value" id="dash-sim-state">--</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">Mobile IP:</span>
+              <span class="info-value code" id="dash-mobile-ip">--</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- System Summary Card -->
+        <div class="card system-summary-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
+              <h2 class="card-title">Device & Resources</h2>
+            </div>
+          </div>
+
+          <div class="hardware-meters-grid">
+            <!-- CPU meter -->
+            <div class="hw-meter">
+              <div class="hw-meter-header">
+                <span>CPU Usage</span>
+                <span id="dash-cpu-pct">0%</span>
+              </div>
+              <div class="progress-bar-bg">
+                <div class="progress-bar-fill blue" id="dash-cpu-bar" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <!-- RAM meter -->
+            <div class="hw-meter">
+              <div class="hw-meter-header">
+                <span>RAM Usage</span>
+                <span id="dash-ram-desc">0 / 0 MB (0%)</span>
+              </div>
+              <div class="progress-bar-bg">
+                <div class="progress-bar-fill green" id="dash-ram-bar" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <!-- Storage meter -->
+            <div class="hw-meter">
+              <div class="hw-meter-header">
+                <span>Storage</span>
+                <span id="dash-storage-desc">0 / 0 GB</span>
+              </div>
+              <div class="progress-bar-bg">
+                <div class="progress-bar-fill purple" id="dash-storage-bar" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <!-- Battery meter -->
+            <div class="hw-meter">
+              <div class="hw-meter-header">
+                <span>Battery & Temperature</span>
+                <span id="dash-battery-desc">--% · --°C</span>
+              </div>
+              <div class="progress-bar-bg">
+                <div class="progress-bar-fill amber" id="dash-battery-bar" style="width: 0%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="quick-system-meta">
+            <span>Uptime: <strong id="dash-uptime">--</strong></span>
+            <span>OS: <strong>Android 13</strong></span>
+            <span>Device: <strong>Android</strong></span>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- TAB 2: CELLULAR / NETWORK -->
+    <section id="view-network" class="tab-view">
+      <div class="section-title-wrap">
+        <h2>Cellular & SIM Management</h2>
+        <p>Comprehensive telemetry for 4G LTE/3G modem, SIM slot, and carrier connection.</p>
+      </div>
+
+      <div class="grid-2col">
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Carrier & SIM Information</h3>
+          </div>
+          <div class="info-table large">
+            <div class="info-row">
+              <span class="info-label">Operator Name</span>
+              <span class="info-value bold" id="net-operator">--</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">SIM Card State</span>
+              <span class="info-value" id="net-sim-state">--</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">MCC - MNC Code</span>
+              <span class="info-value" id="net-mcc-mnc">--</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">Network Generation</span>
+              <span class="info-value badge-pill" id="net-type-pill">4G LTE</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">Data Connection State</span>
+              <span class="info-value" id="net-data-state">--</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">Assigned Mobile IP</span>
+              <span class="info-value code" id="net-mobile-ip">--</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Signal Quality & Metrics</h3>
+          </div>
+          <div class="signal-details-box">
+            <div class="stat-bubble">
+              <span class="stat-bubble-label">Signal (dBm)</span>
+              <span class="stat-bubble-val" id="net-dbm-val">-- dBm</span>
+            </div>
+            <div class="stat-bubble">
+              <span class="stat-bubble-label">Signal Level</span>
+              <span class="stat-bubble-val" id="net-level-val">-- / 4</span>
+            </div>
+            <div class="stat-bubble">
+              <span class="stat-bubble-label">ASU Value</span>
+              <span class="stat-bubble-val" id="net-asu-val">--</span>
+            </div>
+          </div>
+
+          <div class="signal-benchmark-guide">
+            <div class="guide-row">
+              <span class="guide-color" style="background:#10b981"></span>
+              <span class="guide-label">&gt; -85 dBm: Excellent Signal</span>
+            </div>
+            <div class="guide-row">
+              <span class="guide-color" style="background:#3b82f6"></span>
+              <span class="guide-label">-85 to -95 dBm: Good Signal</span>
+            </div>
+            <div class="guide-row">
+              <span class="guide-color" style="background:#f59e0b"></span>
+              <span class="guide-label">-95 to -105 dBm: Fair Signal</span>
+            </div>
+            <div class="guide-row">
+              <span class="guide-color" style="background:#ef4444"></span>
+              <span class="guide-label">&lt; -105 dBm: Poor / Weak Signal</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: TETHERING -->
+    <section id="view-tethering" class="tab-view">
+      <div class="section-title-wrap">
+        <h2>Tethering & Hotspot Configuration</h2>
+        <p>Control Wi-Fi Access Point and USB RNDIS tethering for connected computers and clients.</p>
+      </div>
+
+      <div class="grid-2col">
+        <!-- Wi-Fi Hotspot Card -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
+              <h3 class="card-title">Wi-Fi Hotspot</h3>
+            </div>
+            <span class="status-indicator-pill" id="hotspot-status-badge">Disabled</span>
+          </div>
+
+          <div class="card-body">
+            <div class="action-banner">
+              <div>
+                <strong>Hotspot Broadcast</strong>
+                <p>Broadcasts wireless network for laptops, phones, and smart TVs.</p>
+              </div>
+              <button class="btn btn-primary" id="btn-toggle-hotspot">Enable Hotspot</button>
+            </div>
+
+            <div class="info-table">
+              <div class="info-row">
+                <span class="info-label">SSID (Network Name)</span>
+                <span class="info-value bold" id="hotspot-ssid">AndroidModem</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Frequency Band</span>
+                <span class="info-value" id="hotspot-band">2.4 GHz (802.11 b/g/n)</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Security Protocol</span>
+                <span class="info-value">WPA2-PSK (AES)</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Connected Clients</span>
+                <span class="info-value bold" id="hotspot-client-count">0 devices</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Subnet Gateway IP</span>
+                <span class="info-value code">192.168.43.1 / 24</span>
+              </div>
+            </div>
+
+            <div class="alert-box info">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+              <span>Note: Wi-Fi credentials can be edited in Android system settings or modem.conf.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- USB Tethering Card -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line></svg>
+              <h3 class="card-title">USB Tethering (RNDIS)</h3>
+            </div>
+            <span class="status-indicator-pill" id="usb-status-badge">Disabled</span>
+          </div>
+
+          <div class="card-body">
+            <div class="action-banner">
+              <div>
+                <strong>USB High-Speed Connection</strong>
+                <p>Plug phone into PC or router USB port for ultra-low latency internet.</p>
+              </div>
+              <button class="btn btn-secondary" id="btn-toggle-usb">Enable USB Tether</button>
+            </div>
+
+            <div class="info-table">
+              <div class="info-row">
+                <span class="info-label">USB Network Interface</span>
+                <span class="info-value code" id="usb-iface-name">rndis0 / usb0</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Interface Mode</span>
+                <span class="info-value">Auto-detected (PRD Section 15)</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Cable Connection</span>
+                <span class="info-value" id="usb-cable-state">Checking USB state...</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Host Assigned Subnet</span>
+                <span class="info-value code">192.168.42.1 / 24</span>
+              </div>
+            </div>
+
+            <div class="alert-box success">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              <span>USB tethering reduces Wi-Fi battery drain and keeps the phone charged via host USB!</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: CONNECTED CLIENTS -->
+    <section id="view-clients" class="tab-view">
+      <div class="section-title-wrap">
+        <div class="flex-between">
+          <div>
+            <h2>Connected Clients & Devices</h2>
+            <p>Devices actively connected to Android via Wi-Fi Hotspot or USB network.</p>
+          </div>
+          <button class="btn btn-outline" id="btn-refresh-clients">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Device / Hostname</th>
+                <th>IP Address</th>
+                <th>MAC Address</th>
+                <th>Interface</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="clients-table-body">
+              <tr>
+                <td colspan="5" class="table-empty">Loading connected client list...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: NETWORK INTERFACES -->
+    <section id="view-interfaces" class="tab-view">
+      <div class="section-title-wrap">
+        <h2>Network Interfaces</h2>
+        <p>Real-time physical and virtual network adapters on the device (PRD Section 16).</p>
+      </div>
+
+      <div class="card">
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Interface</th>
+                <th>Type</th>
+                <th>Status</th>
+                <th>IPv4 Address</th>
+                <th>IPv6 Address</th>
+                <th>Traffic RX</th>
+                <th>Traffic TX</th>
+              </tr>
+            </thead>
+            <tbody id="interfaces-table-body">
+              <tr>
+                <td colspan="7" class="table-empty">Querying network interfaces...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: SYSTEM & HARDWARE -->
+    <section id="view-system" class="tab-view">
+      <div class="section-title-wrap">
+        <h2>System Information & Management</h2>
+        <p>Android hardware telemetry, Magisk module details, and system maintenance.</p>
+      </div>
+
+      <div class="grid-2col">
+        <!-- Specs Card -->
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Hardware & Firmware Specs</h3>
+          </div>
+          <div class="info-table">
+            <div class="info-row">
+              <span class="info-label">Device Model</span>
+              <span class="info-value bold" id="sys-model">Android</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">SoC / Processor</span>
+              <span class="info-value">Qualcomm Snapdragon 410 (MSM8916)</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">Architecture</span>
+              <span class="info-value code" id="sys-arch">ARM / ARM64</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">Android OS Version</span>
+              <span class="info-value badge-pill green" id="sys-android">Android 13</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">Root Environment</span>
+              <span class="info-value bold" id="sys-magisk">Magisk Root Active</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">Linux Kernel</span>
+              <span class="info-value code" id="sys-kernel">--</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">System Uptime</span>
+              <span class="info-value" id="sys-uptime">--</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- System Controls Card -->
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Power & Server Maintenance</h3>
+          </div>
+          <div class="card-body">
+            <div class="maintenance-item">
+              <div>
+                <strong>Reboot Device (PRD Section 20)</strong>
+                <p>Reboot Android to restart all cellular services and apply ROM changes.</p>
+              </div>
+              <button class="btn btn-danger" id="btn-open-reboot-modal">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>
+                Reboot Device
+              </button>
+            </div>
+
+            <div class="maintenance-item">
+              <div>
+                <strong>Web UI Server Port</strong>
+                <p>Active web server listening port.</p>
+              </div>
+              <span class="code-badge">Port 8080 (HTTP)</span>
+            </div>
+
+            <div class="maintenance-item">
+              <div>
+                <strong>Polling Interval</strong>
+                <p>Telemetry refresh frequency.</p>
+              </div>
+              <span class="code-badge">2000 ms</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 7: LOGS -->
+    <section id="view-logs" class="tab-view">
+      <div class="section-title-wrap">
+        <div class="flex-between">
+          <div>
+            <h2>Service Logs</h2>
+            <p>Live events recorded in <code>/data/adb/modem-ui/modem-web.log</code>.</p>
+          </div>
+          <div class="log-controls">
+            <label class="checkbox-label">
+              <input type="checkbox" id="log-autoscroll" checked> Auto-scroll
+            </label>
+            <button class="btn btn-outline" id="btn-refresh-logs">Refresh Logs</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card terminal-card">
+        <div class="terminal-header">
+          <div class="terminal-dots">
+            <span class="dot red"></span>
+            <span class="dot yellow"></span>
+            <span class="dot green"></span>
+          </div>
+          <span class="terminal-title">modem-web.log</span>
+        </div>
+        <pre class="terminal-body" id="log-content">Loading service logs...</pre>
+      </div>
+    </section>
+
+    <!-- TAB 8: SMS INBOX -->
+    <section id="view-sms" class="tab-view">
+      <div class="section-title-wrap">
+        <div class="flex-between">
+          <div>
+            <h2>SMS Inbox</h2>
+            <p>Pesan masuk dan terkirim dari SIM card Android.</p>
+          </div>
+          <div class="sms-controls" style="display:flex;gap:8px;align-items:center">
+            <div class="sms-tab-pills">
+              <button class="pill-btn active" id="sms-pill-inbox" data-box="inbox">Masuk</button>
+              <button class="pill-btn" id="sms-pill-sent" data-box="sent">Terkirim</button>
+              <button class="pill-btn" id="sms-pill-all" data-box="all">Semua</button>
+            </div>
+            <button class="btn btn-outline" id="btn-refresh-sms">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              Refresh
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SMS List -->
+      <div class="card sms-card">
+        <div id="sms-loading" class="sms-empty" style="display:none">
+          <div class="spinner-ring"></div>
+          <p>Memuat pesan...</p>
+        </div>
+        <div id="sms-empty" class="sms-empty">
+          <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".3"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <p>Belum ada pesan SMS.</p>
+        </div>
+        <ul class="sms-list" id="sms-list"></ul>
+      </div>
+
+      <!-- SMS Detail Modal -->
+      <div class="sms-detail-overlay" id="sms-detail-overlay" style="display:none">
+        <div class="sms-detail-card">
+          <div class="sms-detail-header">
+            <div class="sms-detail-avatar" id="sms-detail-avatar">?</div>
+            <div>
+              <div class="sms-detail-address" id="sms-detail-address">-</div>
+              <div class="sms-detail-time" id="sms-detail-time">-</div>
+            </div>
+            <button class="sms-detail-close" id="sms-detail-close" title="Tutup">&times;</button>
+          </div>
+          <div class="sms-detail-body" id="sms-detail-body"></div>
+          <div class="sms-detail-footer">
+            <button class="btn btn-danger btn-sm" id="sms-detail-delete">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>
+              Hapus SMS
+            </button>
+            <button class="btn btn-outline btn-sm" id="sms-detail-close2">Tutup</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Mobile Bottom Navigation Bar (PRD Section 25) -->
+  <nav class="mobile-bottom-nav">
+    <button class="mobile-nav-item active" data-tab="dashboard">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 12 5 12 5 22 19 22 19 12 22 12 12 2"></polygon></svg>
+      <span>Home</span>
+    </button>
+    <button class="mobile-nav-item" data-tab="network">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20h.01"></path><path d="M7 20v-4"></path><path d="M12 20v-8"></path><path d="M17 20V8"></path><path d="M22 4v16"></path></svg>
+      <span>Cellular</span>
+    </button>
+    <button class="mobile-nav-item" data-tab="tethering">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
+      <span>Hotspot</span>
+    </button>
+    <button class="mobile-nav-item" data-tab="clients">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+      <span>Clients</span>
+    </button>
+    <button class="mobile-nav-item" data-tab="system">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+      <span>System</span>
+    </button>
+    <button class="mobile-nav-item" data-tab="sms" style="position:relative">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span>SMS</span>
+      <span class="mobile-badge" id="mobile-badge-sms" style="display:none">!</span>
+    </button>
+  </nav>
+
+  <!-- Reboot Confirmation Modal Dialog (PRD Section 20) -->
+  <div class="modal-backdrop" id="modal-reboot">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-icon danger">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+        </div>
+        <div>
+          <h3 class="modal-title">Reboot Device Confirmation</h3>
+          <p class="modal-desc">Are you sure you want to reboot the Android modem?</p>
+        </div>
+      </div>
+      <div class="modal-body">
+        <p>This will temporarily disconnect all connected Wi-Fi and USB clients. The modem service will automatically start once Android 13 finishes booting.</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" id="btn-cancel-reboot">Cancel</button>
+        <button class="btn btn-danger" id="btn-confirm-reboot">Yes, Reboot Device</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
