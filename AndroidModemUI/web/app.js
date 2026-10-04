@@ -106,6 +106,7 @@
 
     // System Tab
     sysModel: document.getElementById('sys-model'),
+    sysSoc: document.getElementById('sys-soc'),
     sysArch: document.getElementById('sys-arch'),
     sysAndroid: document.getElementById('sys-android'),
     sysMagisk: document.getElementById('sys-magisk'),
@@ -244,6 +245,14 @@
     const sigLvl = cell.signal_level || 0;
     elements.headerSignalBars.className = `mini-signal-bars lvl-${sigLvl}`;
     elements.headerSignalVal.textContent = cell.signal_dbm || '-- dBm';
+
+    // Mobile Drawer Status Banner
+    const drawerOp = document.getElementById('drawer-operator');
+    if (drawerOp) drawerOp.textContent = cell.operator || 'No SIM';
+    const drawerSig = document.getElementById('drawer-signal');
+    if (drawerSig) drawerSig.textContent = cell.signal_dbm || '-- dBm';
+    const drawerBat = document.getElementById('drawer-battery');
+    if (drawerBat) drawerBat.textContent = `${sys.battery_level || '--'}%`;
 
     document.getElementById('header-online-text').textContent = 'Online';
     document.getElementById('chip-online').classList.add('pulse-badge');
@@ -390,6 +399,9 @@
 
     // 6. System Tab Specs
     elements.sysModel.textContent = sys.model || 'Android';
+    if (elements.sysSoc) {
+      elements.sysSoc.textContent = sys.soc || sys.processor || '--';
+    }
     elements.sysArch.textContent = sys.architecture || 'ARM64 / ARM';
     elements.sysAndroid.textContent = `Android ${sys.android_version || '13'}`;
     elements.sysMagisk.textContent = sys.magisk_version || 'Magisk Active';
@@ -473,11 +485,15 @@
     if (!Array.isArray(clients) || clients.length === 0) {
       elements.clientsTableBody.innerHTML = '<tr><td colspan="5" class="table-empty">No devices currently connected to Hotspot or USB.</td></tr>';
       elements.badgeClientsCount.textContent = '0';
+      const drawerBadge = document.getElementById('badge-clients-count-drawer');
+      if (drawerBadge) drawerBadge.textContent = '0';
       elements.hotspotClientCount.textContent = '0 devices';
       return;
     }
 
     elements.badgeClientsCount.textContent = clients.length.toString();
+    const drawerBadge = document.getElementById('badge-clients-count-drawer');
+    if (drawerBadge) drawerBadge.textContent = clients.length.toString();
     elements.hotspotClientCount.textContent = `${clients.length} device${clients.length > 1 ? 's' : ''}`;
 
     let html = '';
@@ -693,10 +709,52 @@
   }
 
   /* ==========================================================================
-     Tab Navigation (Desktop & Mobile)
+     Mobile Navigation Drawer Controls
+     ========================================================================== */
+
+  function openMobileDrawer() {
+    const drawer = document.getElementById('mobile-drawer');
+    const backdrop = document.getElementById('mobile-drawer-backdrop');
+    const btn = document.getElementById('btn-burger-menu');
+    if (drawer) drawer.classList.add('open');
+    if (backdrop) backdrop.classList.add('open');
+    if (btn) {
+      btn.classList.add('open');
+      btn.setAttribute('aria-expanded', 'true');
+    }
+    document.body.classList.add('drawer-open');
+  }
+
+  function closeMobileDrawer() {
+    const drawer = document.getElementById('mobile-drawer');
+    const backdrop = document.getElementById('mobile-drawer-backdrop');
+    const btn = document.getElementById('btn-burger-menu');
+    if (drawer) drawer.classList.remove('open');
+    if (backdrop) backdrop.classList.remove('open');
+    if (btn) {
+      btn.classList.remove('open');
+      btn.setAttribute('aria-expanded', 'false');
+    }
+    document.body.classList.remove('drawer-open');
+  }
+
+  function toggleMobileDrawer() {
+    const drawer = document.getElementById('mobile-drawer');
+    if (drawer && drawer.classList.contains('open')) {
+      closeMobileDrawer();
+    } else {
+      openMobileDrawer();
+    }
+  }
+
+  /* ==========================================================================
+     Tab Navigation (Desktop & Mobile Burger Drawer)
      ========================================================================== */
 
   function switchTab(tabId) {
+    // Auto-close mobile drawer
+    closeMobileDrawer();
+
     // Update active views
     document.querySelectorAll('.tab-view').forEach(v => v.classList.remove('active'));
     const targetView = document.getElementById(`view-${tabId}`);
@@ -707,8 +765,8 @@
       btn.classList.toggle('active', btn.getAttribute('data-tab') === tabId);
     });
 
-    // Update mobile nav buttons
-    document.querySelectorAll('.mobile-bottom-nav .mobile-nav-item').forEach(btn => {
+    // Update mobile drawer nav buttons
+    document.querySelectorAll('.drawer-nav-item').forEach(btn => {
       btn.classList.toggle('active', btn.getAttribute('data-tab') === tabId);
     });
 
@@ -722,11 +780,51 @@
   }
 
   function setupNavigation() {
+    // All tab trigger buttons (Desktop + Drawer)
     document.querySelectorAll('[data-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
         const tab = btn.getAttribute('data-tab');
         switchTab(tab);
       });
+    });
+
+    // Burger Menu toggle
+    const burgerBtn = document.getElementById('btn-burger-menu');
+    if (burgerBtn) {
+      burgerBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleMobileDrawer();
+      });
+    }
+
+    // Drawer close button
+    const closeBtn = document.getElementById('btn-close-drawer');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', closeMobileDrawer);
+    }
+
+    // Drawer backdrop click
+    const backdrop = document.getElementById('mobile-drawer-backdrop');
+    if (backdrop) {
+      backdrop.addEventListener('click', closeMobileDrawer);
+    }
+
+    // Drawer Reboot action shortcut
+    const drawerReboot = document.getElementById('btn-drawer-reboot');
+    if (drawerReboot) {
+      drawerReboot.addEventListener('click', () => {
+        closeMobileDrawer();
+        if (elements.modalReboot) {
+          elements.modalReboot.classList.add('active');
+        }
+      });
+    }
+
+    // Close drawer on Escape key
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeMobileDrawer();
+      }
     });
 
     // Handle initial hash in URL
@@ -803,9 +901,11 @@
 
   function updateSMSBadge(count) {
     const badge  = document.getElementById('badge-sms-unread');
-    const mobile = document.getElementById('mobile-badge-sms');
+    const drawer = document.getElementById('badge-sms-unread-drawer');
+    const burgerDot = document.getElementById('burger-badge-sms');
     if (badge)  { badge.textContent = count; badge.style.display = count > 0 ? '' : 'none'; }
-    if (mobile) { mobile.style.display = count > 0 ? 'flex' : 'none'; }
+    if (drawer) { drawer.textContent = count; drawer.style.display = count > 0 ? '' : 'none'; }
+    if (burgerDot) { burgerDot.style.display = count > 0 ? 'block' : 'none'; }
   }
 
   function renderSMSList(messages) {

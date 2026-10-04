@@ -64,6 +64,14 @@
       <button class="nav-btn" data-tab="logs">Logs</button>
       <button class="nav-btn" data-tab="sms">SMS <span class="badge badge-red" id="badge-sms-unread" style="display:none">0</span></button>
     </nav>
+
+    <!-- Mobile Hamburger Menu Button -->
+    <button class="burger-btn" id="btn-burger-menu" aria-label="Toggle navigation menu" aria-expanded="false">
+      <span class="burger-line"></span>
+      <span class="burger-line"></span>
+      <span class="burger-line"></span>
+      <span class="burger-badge-dot" id="burger-badge-sms" style="display:none"></span>
+    </button>
   </header>
 
   <!-- Main Container for Views -->
@@ -601,7 +609,7 @@
             </div>
             <div class="info-row">
               <span class="info-label">SoC / Processor</span>
-              <span class="info-value">Qualcomm Snapdragon 410 (MSM8916)</span>
+              <span class="info-value" id="sys-soc">--</span>
             </div>
             <div class="info-row">
               <span class="info-label">Architecture</span>
@@ -753,34 +761,94 @@
 
   </main>
 
-  <!-- Mobile Bottom Navigation Bar (PRD Section 25) -->
-  <nav class="mobile-bottom-nav">
-    <button class="mobile-nav-item active" data-tab="dashboard">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 12 5 12 5 22 19 22 19 12 22 12 12 2"></polygon></svg>
-      <span>Home</span>
-    </button>
-    <button class="mobile-nav-item" data-tab="network">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20h.01"></path><path d="M7 20v-4"></path><path d="M12 20v-8"></path><path d="M17 20V8"></path><path d="M22 4v16"></path></svg>
-      <span>Cellular</span>
-    </button>
-    <button class="mobile-nav-item" data-tab="tethering">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
-      <span>Hotspot</span>
-    </button>
-    <button class="mobile-nav-item" data-tab="clients">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-      <span>Clients</span>
-    </button>
-    <button class="mobile-nav-item" data-tab="system">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
-      <span>System</span>
-    </button>
-    <button class="mobile-nav-item" data-tab="sms" style="position:relative">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-      <span>SMS</span>
-      <span class="mobile-badge" id="mobile-badge-sms" style="display:none">!</span>
-    </button>
-  </nav>
+  <!-- Mobile Navigation Drawer Overlay & Backdrop -->
+  <div class="mobile-drawer-backdrop" id="mobile-drawer-backdrop"></div>
+  <aside class="mobile-drawer" id="mobile-drawer" aria-label="Mobile Navigation Drawer">
+    <div class="mobile-drawer-header">
+      <div class="drawer-brand">
+        <div class="brand-logo sm">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+            <path d="M1.42 9a16 16 0 0 1 21.16 0"></path>
+            <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+            <line x1="12" y1="20" x2="12.01" y2="20"></line>
+          </svg>
+        </div>
+        <div>
+          <span class="drawer-title">Navigation Menu</span>
+          <span class="drawer-subtitle">Android Modem Router</span>
+        </div>
+      </div>
+      <button class="drawer-close-btn" id="btn-close-drawer" aria-label="Close navigation menu">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Quick Device Status in Drawer -->
+    <div class="drawer-status-banner">
+      <div class="drawer-stat-item">
+        <span class="stat-label">Operator</span>
+        <span class="stat-value" id="drawer-operator">Detecting...</span>
+      </div>
+      <div class="drawer-stat-item">
+        <span class="stat-label">Signal</span>
+        <span class="stat-value" id="drawer-signal">-- dBm</span>
+      </div>
+      <div class="drawer-stat-item">
+        <span class="stat-label">Battery</span>
+        <span class="stat-value" id="drawer-battery">--%</span>
+      </div>
+    </div>
+
+    <!-- Navigation Items -->
+    <nav class="mobile-drawer-nav">
+      <button class="drawer-nav-item active" data-tab="dashboard">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 12 5 12 5 22 19 22 19 12 22 12 12 2"></polygon></svg>
+        <span class="nav-text">Dashboard</span>
+      </button>
+      <button class="drawer-nav-item" data-tab="network">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20h.01"></path><path d="M7 20v-4"></path><path d="M12 20v-8"></path><path d="M17 20V8"></path><path d="M22 4v16"></path></svg>
+        <span class="nav-text">Cellular & SIM</span>
+      </button>
+      <button class="drawer-nav-item" data-tab="tethering">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
+        <span class="nav-text">Tethering & Hotspot</span>
+      </button>
+      <button class="drawer-nav-item" data-tab="clients">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        <span class="nav-text">Connected Clients</span>
+        <span class="badge" id="badge-clients-count-drawer">0</span>
+      </button>
+      <button class="drawer-nav-item" data-tab="interfaces">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+        <span class="nav-text">Network Interfaces</span>
+      </button>
+      <button class="drawer-nav-item" data-tab="system">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        <span class="nav-text">System Info & Hardware</span>
+      </button>
+      <button class="drawer-nav-item" data-tab="logs">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+        <span class="nav-text">System Logs</span>
+      </button>
+      <button class="drawer-nav-item" data-tab="sms">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span class="nav-text">SMS Messages</span>
+        <span class="badge badge-red" id="badge-sms-unread-drawer" style="display:none">0</span>
+      </button>
+    </nav>
+
+    <!-- Drawer Footer Actions -->
+    <div class="mobile-drawer-footer">
+      <button class="btn btn-outline-danger btn-drawer-reboot" id="btn-drawer-reboot">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+        Reboot Device
+      </button>
+    </div>
+  </aside>
 
   <!-- Reboot Confirmation Modal Dialog (PRD Section 20) -->
   <div class="modal-backdrop" id="modal-reboot">

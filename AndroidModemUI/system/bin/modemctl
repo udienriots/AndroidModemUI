@@ -894,10 +894,209 @@ EOF
 }
 
 ##########################################################################################
+# SOC / PROCESSOR AUTO-DETECTION
+##########################################################################################
+get_soc_info() {
+    local soc=""
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        # 1. Check Qualcomm / SoC sysfs nodes
+        if [ -f "/sys/devices/soc0/machine" ]; then
+            soc=$(cat /sys/devices/soc0/machine 2>/dev/null | tr -d '\r\n')
+        elif [ -f "/sys/devices/system/soc/soc0/machine" ]; then
+            soc=$(cat /sys/devices/system/soc/soc0/machine 2>/dev/null | tr -d '\r\n')
+        fi
+
+        # 2. Check Android system properties
+        local soc_model=$(getprop ro.soc.model 2>/dev/null | tr -d '\r\n')
+        local soc_mfg=$(getprop ro.soc.manufacturer 2>/dev/null | tr -d '\r\n')
+        local board_plat=$(getprop ro.board.platform 2>/dev/null | tr -d '\r\n')
+        local chipname=$(getprop ro.chipname 2>/dev/null | tr -d '\r\n')
+        [ -z "$chipname" ] && chipname=$(getprop ro.hardware.chipname 2>/dev/null | tr -d '\r\n')
+        local mtk_plat=$(getprop ro.mediatek.platform 2>/dev/null | tr -d '\r\n')
+        local ro_hw=$(getprop ro.hardware 2>/dev/null | tr -d '\r\n')
+
+        # 3. Check /proc/cpuinfo Hardware line
+        local hw_cpu=""
+        if [ -f "/proc/cpuinfo" ]; then
+            hw_cpu=$(grep -E "^Hardware" /proc/cpuinfo 2>/dev/null | head -n 1 | cut -d: -f2 | sed 's/^[ \t]*//' | tr -d '\r\n')
+        fi
+
+        # Primary chip identifier for lookup
+        local chip_id="$soc_model"
+        [ -z "$chip_id" ] && chip_id="$board_plat"
+        [ -z "$chip_id" ] && chip_id="$chipname"
+        [ -z "$chip_id" ] && chip_id="$mtk_plat"
+        [ -z "$chip_id" ] && chip_id="$ro_hw"
+
+        # Lookup friendly Snapdragon / MediaTek / Exynos / Unisoc / Tensor / Kirin names
+        local chip_lower=$(echo "$chip_id" | tr '[:upper:]' '[:lower:]')
+        local friendly=""
+        case "$chip_lower" in
+            msm8909*) friendly="Qualcomm Snapdragon 210 (MSM8909)" ;;
+            msm8916*) friendly="Qualcomm Snapdragon 410 (MSM8916)" ;;
+            msm8929*) friendly="Qualcomm Snapdragon 415 (MSM8929)" ;;
+            msm8937*) friendly="Qualcomm Snapdragon 430 (MSM8937)" ;;
+            msm8939*) friendly="Qualcomm Snapdragon 615 (MSM8939)" ;;
+            msm8940*) friendly="Qualcomm Snapdragon 435 (MSM8940)" ;;
+            msm8952*) friendly="Qualcomm Snapdragon 617 (MSM8952)" ;;
+            msm8953*) friendly="Qualcomm Snapdragon 625 (MSM8953)" ;;
+            msm8956*) friendly="Qualcomm Snapdragon 650 (MSM8956)" ;;
+            msm8974*) friendly="Qualcomm Snapdragon 800 / 801 (MSM8974)" ;;
+            msm8976*) friendly="Qualcomm Snapdragon 652 / 653 (MSM8976)" ;;
+            msm8992*) friendly="Qualcomm Snapdragon 808 (MSM8992)" ;;
+            msm8994*) friendly="Qualcomm Snapdragon 810 (MSM8994)" ;;
+            msm8996*) friendly="Qualcomm Snapdragon 820 / 821 (MSM8996)" ;;
+            msm8998*) friendly="Qualcomm Snapdragon 835 (MSM8998)" ;;
+            sdm439*)  friendly="Qualcomm Snapdragon 439 (SDM439)" ;;
+            sdm450*)  friendly="Qualcomm Snapdragon 450 (SDM450)" ;;
+            sdm632*)  friendly="Qualcomm Snapdragon 632 (SDM632)" ;;
+            sdm636*)  friendly="Qualcomm Snapdragon 636 (SDM636)" ;;
+            sdm660*)  friendly="Qualcomm Snapdragon 660 (SDM660)" ;;
+            sdm665*)  friendly="Qualcomm Snapdragon 665 (SDM665)" ;;
+            sdm675*)  friendly="Qualcomm Snapdragon 675 (SDM675)" ;;
+            sdm710*)  friendly="Qualcomm Snapdragon 710 (SDM710)" ;;
+            sdm712*)  friendly="Qualcomm Snapdragon 712 (SDM712)" ;;
+            sdm845*)  friendly="Qualcomm Snapdragon 845 (SDM845)" ;;
+            sm4250*)  friendly="Qualcomm Snapdragon 460 (SM4250)" ;;
+            sm4350*)  friendly="Qualcomm Snapdragon 480 5G (SM4350)" ;;
+            sm4375*)  friendly="Qualcomm Snapdragon 4 Gen 1 (SM4375)" ;;
+            sm4450*)  friendly="Qualcomm Snapdragon 4 Gen 2 (SM4450)" ;;
+            sm6115*)  friendly="Qualcomm Snapdragon 662 (SM6115)" ;;
+            sm6125*)  friendly="Qualcomm Snapdragon 665 (SM6125)" ;;
+            sm6150*)  friendly="Qualcomm Snapdragon 675 (SM6150)" ;;
+            sm6225*)  friendly="Qualcomm Snapdragon 680 4G (SM6225)" ;;
+            sm6375*)  friendly="Qualcomm Snapdragon 695 5G (SM6375)" ;;
+            sm6450*)  friendly="Qualcomm Snapdragon 6 Gen 1 (SM6450)" ;;
+            sm7125*)  friendly="Qualcomm Snapdragon 720G (SM7125)" ;;
+            sm7150*)  friendly="Qualcomm Snapdragon 730 / 730G (SM7150)" ;;
+            sm7225*)  friendly="Qualcomm Snapdragon 750G 5G (SM7225)" ;;
+            sm7250*)  friendly="Qualcomm Snapdragon 765G 5G (SM7250)" ;;
+            sm7325*)  friendly="Qualcomm Snapdragon 778G 5G (SM7325)" ;;
+            sm7435*)  friendly="Qualcomm Snapdragon 7s Gen 2 (SM7435)" ;;
+            sm7450*)  friendly="Qualcomm Snapdragon 7 Gen 1 (SM7450)" ;;
+            sm7475*)  friendly="Qualcomm Snapdragon 7+ Gen 2 (SM7475)" ;;
+            sm7550*)  friendly="Qualcomm Snapdragon 7 Gen 3 (SM7550)" ;;
+            sm8150*)  friendly="Qualcomm Snapdragon 855 / 855+ (SM8150)" ;;
+            sm8250*)  friendly="Qualcomm Snapdragon 865 / 870 (SM8250)" ;;
+            sm8350*)  friendly="Qualcomm Snapdragon 888 / 888+ (SM8350)" ;;
+            sm8450*)  friendly="Qualcomm Snapdragon 8 Gen 1 (SM8450)" ;;
+            sm8475*)  friendly="Qualcomm Snapdragon 8+ Gen 1 (SM8475)" ;;
+            sm8550*)  friendly="Qualcomm Snapdragon 8 Gen 2 (SM8550)" ;;
+            sm8650*)  friendly="Qualcomm Snapdragon 8 Gen 3 (SM8650)" ;;
+            sm8750*)  friendly="Qualcomm Snapdragon 8 Elite (SM8750)" ;;
+            qcm2290*) friendly="Qualcomm Snapdragon 215 / QCM2290" ;;
+            qcm4290*) friendly="Qualcomm Snapdragon 460 / QCM4290" ;;
+            qcm6125*) friendly="Qualcomm Snapdragon 665 / QCM6125" ;;
+            mt6735*)  friendly="MediaTek MT6735" ;;
+            mt6737*)  friendly="MediaTek MT6737" ;;
+            mt6739*)  friendly="MediaTek MT6739" ;;
+            mt6750*)  friendly="MediaTek MT6750" ;;
+            mt6753*)  friendly="MediaTek MT6753" ;;
+            mt6757*)  friendly="MediaTek Helio P20 / P25 (MT6757)" ;;
+            mt6761*)  friendly="MediaTek Helio A22 (MT6761)" ;;
+            mt6762*)  friendly="MediaTek Helio P22 / G25 (MT6762)" ;;
+            mt6763*)  friendly="MediaTek Helio P23 (MT6763)" ;;
+            mt6765*)  friendly="MediaTek Helio P35 / G35 (MT6765)" ;;
+            mt6768*)  friendly="MediaTek Helio P65 / G85 (MT6768)" ;;
+            mt6769*)  friendly="MediaTek Helio G80 / G85 / G88 (MT6769)" ;;
+            mt6771*)  friendly="MediaTek Helio P60 / P70 (MT6771)" ;;
+            mt6779*)  friendly="MediaTek Helio P90 (MT6779)" ;;
+            mt6781*)  friendly="MediaTek Helio G96 (MT6781)" ;;
+            mt6785*)  friendly="MediaTek Helio G90T / G95 (MT6785)" ;;
+            mt6789*)  friendly="MediaTek Helio G99 (MT6789)" ;;
+            mt6833*)  friendly="MediaTek Dimensity 700 / 6020 (MT6833)" ;;
+            mt6853*)  friendly="MediaTek Dimensity 720 (MT6853)" ;;
+            mt6873*)  friendly="MediaTek Dimensity 800 (MT6873)" ;;
+            mt6877*)  friendly="MediaTek Dimensity 900 / 1080 / 7050 (MT6877)" ;;
+            mt6885*)  friendly="MediaTek Dimensity 1000L (MT6885)" ;;
+            mt6889*)  friendly="MediaTek Dimensity 1000+ (MT6889)" ;;
+            mt6891*)  friendly="MediaTek Dimensity 1100 (MT6891)" ;;
+            mt6893*)  friendly="MediaTek Dimensity 1200 (MT6893)" ;;
+            mt6895*)  friendly="MediaTek Dimensity 8100 (MT6895)" ;;
+            mt6983*)  friendly="MediaTek Dimensity 9000 (MT6983)" ;;
+            mt6985*)  friendly="MediaTek Dimensity 9200 (MT6985)" ;;
+            mt6989*)  friendly="MediaTek Dimensity 9300 (MT6989)" ;;
+            exynos7870*) friendly="Samsung Exynos 7870 Octa" ;;
+            exynos7880*) friendly="Samsung Exynos 7880" ;;
+            exynos7884*) friendly="Samsung Exynos 7884" ;;
+            exynos7885*|universal7885*) friendly="Samsung Exynos 7885" ;;
+            exynos7904*|universal7904*) friendly="Samsung Exynos 7904" ;;
+            exynos8890*|universal8890*) friendly="Samsung Exynos 8890" ;;
+            exynos8895*|universal8895*) friendly="Samsung Exynos 8895" ;;
+            exynos9610*) friendly="Samsung Exynos 9610" ;;
+            exynos9611*) friendly="Samsung Exynos 9611" ;;
+            exynos9810*|universal9810*) friendly="Samsung Exynos 9810" ;;
+            exynos9820*|universal9820*) friendly="Samsung Exynos 9820" ;;
+            exynos9825*) friendly="Samsung Exynos 9825" ;;
+            exynos990*|universal990*) friendly="Samsung Exynos 990" ;;
+            exynos1280*|s5e8825*) friendly="Samsung Exynos 1280" ;;
+            exynos1380*|s5e8835*) friendly="Samsung Exynos 1380" ;;
+            exynos2100*|universal2100*) friendly="Samsung Exynos 2100" ;;
+            exynos2200*|s5e9925*) friendly="Samsung Exynos 2200" ;;
+            exynos2400*|s5e9945*) friendly="Samsung Exynos 2400" ;;
+            sc9863*) friendly="Unisoc SC9863A" ;;
+            sc9832*) friendly="Unisoc SC9832E" ;;
+            sc7731*) friendly="Unisoc SC7731E" ;;
+            ums512*|t618*) friendly="Unisoc Tiger T618" ;;
+            ums9230*|t606*) friendly="Unisoc Tiger T606" ;;
+            t610*) friendly="Unisoc Tiger T610" ;;
+            t612*) friendly="Unisoc Tiger T612" ;;
+            t616*) friendly="Unisoc Tiger T616" ;;
+            t700*) friendly="Unisoc Tiger T700" ;;
+            t820*) friendly="Unisoc Tanggula T820" ;;
+            gs101*) friendly="Google Tensor G1 (GS101)" ;;
+            gs201*) friendly="Google Tensor G2 (GS201)" ;;
+            zuma*|g5300*) friendly="Google Tensor G3 (Zuma)" ;;
+            zumapro*) friendly="Google Tensor G4" ;;
+            hi3660*|kirin960*) friendly="HiSilicon Kirin 960" ;;
+            hi3670*|kirin970*) friendly="HiSilicon Kirin 970" ;;
+            hi3680*|kirin980*) friendly="HiSilicon Kirin 980" ;;
+            hi3690*|kirin990*) friendly="HiSilicon Kirin 990" ;;
+            hi6250*|kirin659*) friendly="HiSilicon Kirin 659" ;;
+            kirin710*) friendly="HiSilicon Kirin 710" ;;
+            kirin9000*) friendly="HiSilicon Kirin 9000" ;;
+        esac
+
+        if [ -n "$friendly" ]; then
+            soc="$friendly"
+        elif [ -n "$soc" ]; then
+            if [ -n "$soc_mfg" ] && ! echo "$soc" | grep -iq "$soc_mfg"; then
+                soc="$soc_mfg $soc"
+            fi
+            if [ -n "$chip_id" ] && ! echo "$soc" | grep -iq "$chip_id"; then
+                soc="$soc ($chip_id)"
+            fi
+        elif [ -n "$hw_cpu" ] && [ "$hw_cpu" != "0" ]; then
+            soc="$hw_cpu"
+        elif [ -n "$chip_id" ]; then
+            if [ -n "$soc_mfg" ]; then
+                soc="$soc_mfg $chip_id"
+            else
+                soc="$chip_id"
+            fi
+        fi
+    fi
+
+    # Fallback to /proc/cpuinfo for Linux or desktop mock mode
+    if [ -z "$soc" ]; then
+        if [ -f "/proc/cpuinfo" ]; then
+            soc=$(grep -m1 "^model name" /proc/cpuinfo 2>/dev/null | cut -d: -f2 | sed 's/^[ \t]*//' | tr -d '\r\n')
+            [ -z "$soc" ] && soc=$(grep -m1 "^Processor" /proc/cpuinfo 2>/dev/null | cut -d: -f2 | sed 's/^[ \t]*//' | tr -d '\r\n')
+            [ -z "$soc" ] && soc=$(grep -m1 "^Hardware" /proc/cpuinfo 2>/dev/null | cut -d: -f2 | sed 's/^[ \t]*//' | tr -d '\r\n')
+        fi
+    fi
+
+    [ -z "$soc" ] && soc="Universal Processor ($(uname -m))"
+    soc=$(echo "$soc" | tr '\r\n"' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+    echo "$soc"
+}
+
+##########################################################################################
 # SYSTEM HARDWARE & MONITORING (PRD Section 9, 19)
 ##########################################################################################
 get_system_info() {
     local model="Universal Android"
+    local soc=$(get_soc_info)
     local android_ver="13"
     local kernel_ver=$(uname -r)
     local arch=$(uname -m)
@@ -919,7 +1118,7 @@ get_system_info() {
 
     if [ "$IS_ANDROID" -eq 1 ]; then
         model=$(getprop ro.product.model)
-        [ -z "$model" ] && model="Universal Androidf"
+        [ -z "$model" ] && model="Universal Android"
         android_ver=$(getprop ro.build.version.release)
         arch=$(getprop ro.product.cpu.abi)
         [ -z "$arch" ] && arch=$(uname -m)
@@ -1019,6 +1218,7 @@ get_system_info() {
     cat <<EOF
 {
   "model": "$model",
+  "soc": "$soc",
   "android_version": "$android_ver",
   "kernel_version": "$kernel_ver",
   "architecture": "$arch",
