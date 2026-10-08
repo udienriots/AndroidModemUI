@@ -63,6 +63,9 @@
       <button class="nav-btn" data-tab="system">System</button>
       <button class="nav-btn" data-tab="logs">Logs</button>
       <button class="nav-btn" data-tab="sms">SMS <span class="badge badge-red" id="badge-sms-unread" style="display:none">0</span></button>
+      <button class="nav-btn" data-tab="settings">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-2px;margin-right:4px"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>Settings
+      </button>
     </nav>
 
     <!-- Mobile Hamburger Menu Button -->
@@ -759,6 +762,144 @@
       </div>
     </section>
 
+    <!-- TAB 9: SETTINGS -->
+    <section id="view-settings" class="tab-view">
+      <div class="section-title-wrap">
+        <h2>Settings &amp; Configuration</h2>
+        <p>Edit <code>modem.conf</code> directly from the browser. Changes apply after saving — some settings require a reboot.</p>
+      </div>
+
+      <form id="settings-form" autocomplete="off">
+        <div class="settings-grid">
+
+          <!-- Card: Hotspot -->
+          <div class="card settings-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                <h3 class="card-title">Wi-Fi Hotspot</h3>
+              </div>
+              <span class="settings-badge">Hotspot</span>
+            </div>
+            <div class="settings-fields">
+              <div class="settings-field">
+                <label class="settings-label" for="cfg-hotspot-ssid">SSID (Network Name)</label>
+                <input class="settings-input" id="cfg-hotspot-ssid" type="text" name="HOTSPOT_SSID" maxlength="32" placeholder="AndroidModem">
+                <span class="settings-hint">Leave empty to auto-detect from device model name.</span>
+              </div>
+              <div class="settings-field">
+                <label class="settings-label" for="cfg-hotspot-key">Password</label>
+                <div class="settings-input-wrap">
+                  <input class="settings-input" id="cfg-hotspot-key" type="password" name="HOTSPOT_KEY" maxlength="63" placeholder="Min 8 characters (leave blank to keep current)" autocomplete="new-password">
+                  <button type="button" class="settings-eye-btn" id="btn-toggle-key-visibility" aria-label="Show/hide password">
+                    <svg id="eye-icon-show" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <svg id="eye-icon-hide" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                  </button>
+                </div>
+                <span class="settings-hint">Min 8 chars for WPA2. Current password shown masked.</span>
+                <span class="settings-masked" id="cfg-hotspot-key-masked"></span>
+              </div>
+              <div class="settings-field">
+                <label class="settings-label" for="cfg-hotspot-band">Frequency Band</label>
+                <select class="settings-input settings-select" id="cfg-hotspot-band" name="HOTSPOT_BAND">
+                  <option value="2.4GHz">2.4 GHz (b/g/n) — Wider range</option>
+                  <option value="5GHz">5 GHz (a/n/ac) — Faster speed</option>
+                </select>
+              </div>
+              <div class="settings-field">
+                <label class="settings-label" for="cfg-hotspot-security">Security Protocol</label>
+                <select class="settings-input settings-select" id="cfg-hotspot-security" name="HOTSPOT_SECURITY">
+                  <option value="wpa2">WPA2-PSK (Recommended)</option>
+                  <option value="wpa3">WPA3-SAE</option>
+                  <option value="open">Open (No Password)</option>
+                </select>
+              </div>
+              <div class="settings-field settings-toggle-field">
+                <div>
+                  <label class="settings-label" for="cfg-auto-start-hotspot">Auto-start on Boot</label>
+                  <span class="settings-hint">Automatically broadcast hotspot when device boots.</span>
+                </div>
+                <label class="toggle-switch sm">
+                  <input type="checkbox" id="cfg-auto-start-hotspot" name="AUTO_START_HOTSPOT">
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <div class="settings-card-footer">
+              <button type="button" class="btn btn-primary btn-sm settings-save-btn" data-group="hotspot">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+                Save Hotspot Settings
+              </button>
+            </div>
+          </div>
+
+          <!-- Card: Network & Server -->
+          <div class="card settings-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+                <h3 class="card-title">Server &amp; Network</h3>
+              </div>
+              <span class="settings-badge purple">Server</span>
+            </div>
+            <div class="settings-fields">
+              <div class="settings-field">
+                <label class="settings-label" for="cfg-port">Web UI Port</label>
+                <input class="settings-input" id="cfg-port" type="number" name="PORT" min="1024" max="65535" placeholder="8080">
+                <span class="settings-hint">Default: 8080. Change requires reboot to take effect.</span>
+              </div>
+              <div class="settings-field">
+                <label class="settings-label" for="cfg-bind-address">Bind Address</label>
+                <input class="settings-input" id="cfg-bind-address" type="text" name="BIND_ADDRESS" placeholder="0.0.0.0">
+                <span class="settings-hint">0.0.0.0 listens on all network interfaces.</span>
+              </div>
+              <div class="settings-field">
+                <label class="settings-label" for="cfg-poll-interval">Polling Interval (ms)</label>
+                <input class="settings-input" id="cfg-poll-interval" type="number" name="POLL_INTERVAL" min="500" max="30000" step="500" placeholder="2000">
+                <span class="settings-hint">Dashboard refresh rate. Lower = faster but higher CPU.</span>
+              </div>
+              <div class="settings-field">
+                <label class="settings-label" for="cfg-log-level">Log Level</label>
+                <select class="settings-input settings-select" id="cfg-log-level" name="LOG_LEVEL">
+                  <option value="DEBUG">DEBUG — Verbose (all events)</option>
+                  <option value="INFO">INFO — Normal (recommended)</option>
+                  <option value="WARN">WARN — Warnings and errors only</option>
+                  <option value="ERROR">ERROR — Errors only</option>
+                </select>
+              </div>
+              <div class="settings-field settings-toggle-field">
+                <div>
+                  <label class="settings-label" for="cfg-usb-autodetect">USB Tether Auto-detection</label>
+                  <span class="settings-hint">Automatically detect USB RNDIS interface on plug-in.</span>
+                </div>
+                <label class="toggle-switch sm">
+                  <input type="checkbox" id="cfg-usb-autodetect" name="USB_TETHER_AUTODETECT">
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <div class="settings-card-footer">
+              <button type="button" class="btn btn-primary btn-sm settings-save-btn" data-group="server">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+                Save Server Settings
+              </button>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Info Banner -->
+        <div class="settings-info-banner">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <div>
+            <strong>About Settings</strong>
+            <p>Settings are written to <code>/data/adb/modem-ui/modem.conf</code> on device. Hotspot credentials apply next time the hotspot starts. Port/bind changes require a device reboot.</p>
+          </div>
+        </div>
+
+      </form>
+    </section>
+
   </main>
 
   <!-- Mobile Navigation Drawer Overlay & Backdrop -->
@@ -838,6 +979,10 @@
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         <span class="nav-text">SMS Messages</span>
         <span class="badge badge-red" id="badge-sms-unread-drawer" style="display:none">0</span>
+      </button>
+      <button class="drawer-nav-item" data-tab="settings">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        <span class="nav-text">Settings</span>
       </button>
     </nav>
 

@@ -128,6 +128,25 @@ case "$ENDPOINT" in
         fi
         ;;
 
+
+    get-config)
+        "$MODEMCTL" get-config
+        ;;
+
+    set-config)
+        if [ "$REQUEST_METHOD" = "POST" ]; then
+            FIELD=$(echo "$POST_DATA" | grep -oE '"field"[[:space:]]*:[[:space:]]*"[^"]+"' | cut -d'"' -f4)
+            VALUE=$(echo "$POST_DATA" | sed 's/.*"value"[[:space:]]*:[[:space:]]*"//' | sed 's/".*//')
+            if [ -z "$FIELD" ]; then
+                printf '{"success": false, "error": "Missing field in POST body."}'
+            else
+                "$MODEMCTL" set-config "$FIELD" "$VALUE"
+            fi
+        else
+            printf '{"success": false, "error": "set-config requires POST method."}'
+        fi
+        ;;
+
     *)
         printf '{"success": false, "error": "Unknown endpoint: %s"}' "$ENDPOINT"
         ;;

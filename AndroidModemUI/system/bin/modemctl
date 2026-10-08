@@ -1415,6 +1415,180 @@ delete_sms() {
 }
 
 ##########################################################################################
+# CONFIGURATION READ / WRITE (Settings Page)
+##########################################################################################
+get_config() {
+    # Read modem.conf and return as JSON
+    local conf=""
+    if [ -f "$CONFIG_FILE" ]; then
+        conf="$CONFIG_FILE"
+    elif [ -f "/data/adb/modem-ui/modem.conf" ]; then
+        conf="/data/adb/modem-ui/modem.conf"
+    elif [ "$IS_ANDROID" -ne 1 ]; then
+        # Mock default for desktop testing
+        cat <<EOF
+{
+  "PORT": "8080",
+  "BIND_ADDRESS": "0.0.0.0",
+  "POLL_INTERVAL": "2000",
+  "LOG_LEVEL": "INFO",
+  "HOTSPOT_SSID": "AndroidModem",
+  "HOTSPOT_BAND": "2.4GHz",
+  "HOTSPOT_KEY": "12345678",
+  "HOTSPOT_SECURITY": "wpa2",
+  "USB_TETHER_AUTODETECT": "1",
+  "AUTO_START_HOTSPOT": "1"
+}
+EOF
+        return 0
+    fi
+
+    [ -z "$conf" ] && conf="$CONFIG_FILE"
+
+    local PORT="8080"
+    local BIND_ADDRESS="0.0.0.0"
+    local POLL_INTERVAL="2000"
+    local LOG_LEVEL="INFO"
+    local HOTSPOT_SSID="AndroidModem"
+    local HOTSPOT_BAND="2.4GHz"
+    local HOTSPOT_KEY=""
+    local HOTSPOT_SECURITY="wpa2"
+    local USB_TETHER_AUTODETECT="1"
+    local AUTO_START_HOTSPOT="1"
+
+    [ -f "$conf" ] && . "$conf" 2>/dev/null
+
+    # Mask key for security — never expose raw password in JSON
+    local key_masked=""
+    if [ -n "$HOTSPOT_KEY" ]; then
+        local klen=${#HOTSPOT_KEY}
+        if [ "$klen" -le 4 ]; then
+            key_masked="****"
+        else
+            key_masked=$(echo "$HOTSPOT_KEY" | cut -c1-2)
+            key_masked="${key_masked}$(printf '%0.s*' $(seq 1 $((klen-4))))"
+            key_masked="${key_masked}$(echo "$HOTSPOT_KEY" | rev | cut -c1-2 | rev)"
+        fi
+    fi
+
+    cat <<EOF
+{
+  "PORT": "$PORT",
+  "BIND_ADDRESS": "$BIND_ADDRESS",
+  "POLL_INTERVAL": "$POLL_INTERVAL",
+  "LOG_LEVEL": "$LOG_LEVEL",
+  "HOTSPOT_SSID": "$HOTSPOT_SSID",
+  "HOTSPOT_BAND": "$HOTSPOT_BAND",
+  "HOTSPOT_KEY_MASKED": "$key_masked",
+  "HOTSPOT_SECURITY": "$HOTSPOT_SECURITY",
+  "USB_TETHER_AUTODETECT": "$USB_TETHER_AUTODETECT",
+  "AUTO_START_HOTSPOT": "$AUTO_START_HOTSPOT"
+}
+EOF
+}
+
+set_config() {
+    local field=$(sanitize_arg "$1")
+    local value="$2"
+
+    if ! check_root; then
+        echo '{"success": false, "error": "Root access is required."}'
+        return 1
+    fi
+
+    # Whitelist of editable fields only
+    case "$field" in
+        PORT|BIND_ADDRESS|POLL_INTERVAL|LOG_LEVEL|\
+        HOTSPOT_SSID|HOTSPOT_BAND|HOTSPOT_KEY|HOTSPOT_SECURITY|\
+        USB_TETHER_AUTODETECT|AUTO_START_HOTSPOT)
+            : ;; # allowed
+        *)
+            echo "{\"success\": false, \"error\": \"Field '$field' is not configurable via this API.\"}"
+            return 1
+            ;;
+    esac
+
+    # Validate value characters (allow alphanumeric, dot, underscore, dash, space, @, /)
+    local sanitized=$(echo "$value" | tr -cd 'a-zA-Z0-9._@/ -')
+    if [ -z "$sanitized" ]; then
+        echo "{\"success\": false, \"error\": \"Invalid value for $field.\"}"
+        return 1
+    fi
+
+    # Extra validation per field
+    case "$field" in
+        PORT)
+            case "$sanitized" in
+                [0-9]*) : ;;
+                *) echo '{"success": false, "error": "PORT must be a number."}'; return 1 ;;
+            esac
+            ;;
+        POLL_INTERVAL)
+            case "$sanitized" in
+                [0-9]*) : ;;
+                *) echo '{"success": false, "error": "POLL_INTERVAL must be a number."}'; return 1 ;;
+            esac
+            ;;
+        HOTSPOT_KEY)
+            if [ ${#sanitized} -lt 8 ]; then
+                echo '{"success": false, "error": "HOTSPOT_KEY must be at least 8 characters."}'
+                return 1
+            fi
+            ;;
+        LOG_LEVEL)
+            case "$sanitized" in
+                DEBUG|INFO|WARN|ERROR) : ;;
+                *) echo '{"success": false, "error": "LOG_LEVEL must be one of: DEBUG, INFO, WARN, ERROR."}'; return 1 ;;
+            esac
+            ;;
+        HOTSPOT_BAND)
+            case "$sanitized" in
+                2.4GHz|5GHz|2.4|5) : ;;
+                *) echo '{"success": false, "error": "HOTSPOT_BAND must be 2.4GHz or 5GHz."}'; return 1 ;;
+            esac
+            ;;
+        HOTSPOT_SECURITY)
+            case "$sanitized" in
+                wpa2|open|wpa3) : ;;
+                *) echo '{"success": false, "error": "HOTSPOT_SECURITY must be wpa2, wpa3, or open."}'; return 1 ;;
+            esac
+            ;;
+        AUTO_START_HOTSPOT|USB_TETHER_AUTODETECT)
+            case "$sanitized" in
+                0|1) : ;;
+                *) echo "{\"success\": false, \"error\": \"$field must be 0 or 1.\"}"; return 1 ;;
+            esac
+            ;;
+    esac
+
+    local target_conf="/data/adb/modem-ui/modem.conf"
+    [ -d "/data/adb/modem-ui" ] || mkdir -p /data/adb/modem-ui 2>/dev/null
+
+    # Copy default if not present
+    if [ ! -f "$target_conf" ] && [ -f "$CONFIG_FILE" ]; then
+        cp "$CONFIG_FILE" "$target_conf"
+    fi
+
+    if [ "$IS_ANDROID" -ne 1 ]; then
+        # Mock for desktop — just echo success
+        log_event "INFO" "[MOCK] set_config $field=$sanitized"
+        echo "{\"success\": true, \"field\": \"$field\", \"value\": \"$sanitized\"}"
+        return 0
+    fi
+
+    if [ -f "$target_conf" ] && grep -q "^${field}=" "$target_conf"; then
+        # Update existing line
+        sed -i "s|^${field}=.*|${field}=${sanitized}|" "$target_conf"
+    else
+        # Append new key
+        echo "${field}=${sanitized}" >> "$target_conf"
+    fi
+
+    log_event "INFO" "Config updated: $field=$sanitized"
+    echo "{\"success\": true, \"field\": \"$field\", \"value\": \"$sanitized\"}"
+}
+
+##########################################################################################
 # MAIN DISPATCHER (PRD Section 27)
 ##########################################################################################
 CMD="$1"
@@ -1492,8 +1666,15 @@ case "$CMD" in
     reboot)
         do_reboot
         ;;
+    get-config)
+        get_config
+        ;;
+    set-config)
+        # ARG = FIELD, $3 = VALUE
+        set_config "$ARG" "$3"
+        ;;
     *)
-        echo "{\"success\": false, \"error\": \"Unknown command: $CMD. Available: status, network, interfaces, hotspot, usb-tether, mobile-data, airplane, clients, system, logs, sms, sms-delete, reboot\"}"
+        echo "{\"success\": false, \"error\": \"Unknown command: $CMD. Available: status, network, interfaces, hotspot, usb-tether, mobile-data, airplane, clients, system, logs, sms, sms-delete, reboot, get-config, set-config\"}"
         exit 1
         ;;
 esac

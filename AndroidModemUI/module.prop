@@ -2,7 +2,7 @@ id=android-modem-ui
 name=Universal Android Modem UI
 version=v1.0
 versionCode=100
-author=Antigravity
+author=udienriots
 description=Turn any Android device (Magisk rooted) into a dedicated modem/router with Wi-Fi Hotspot auto-start, SMS inbox, network controls, and a premium Web UI accessible from connected clients.
 
 minMagisk=20400

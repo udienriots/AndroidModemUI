@@ -1054,6 +1054,7 @@
     setupControlListeners();
     setupVisibilityHandler();
     setupSMSListeners();
+    setupSettingsListeners();
 
     // Load SMS when SMS tab is activated
     document.querySelectorAll('[data-tab="sms"]').forEach(btn => {
@@ -1062,12 +1063,179 @@
       });
     });
 
+    // Load Settings when Settings tab is activated (lazy load)
+    document.querySelectorAll('[data-tab="settings"]').forEach(btn => {
+      btn.addEventListener('click', loadSettings);
+    });
+
     // Initial data fetch
     fetchOverallStatus();
     loadConnectedClients();
 
     // Periodic polling loop
     pollTimer = setInterval(fetchOverallStatus, pollIntervalMs);
+  }
+
+  /* ==========================================================================
+     SETTINGS PAGE
+     ========================================================================== */
+
+  let settingsLoaded = false;
+
+  function loadSettings() {
+    if (settingsLoaded) return; // only fetch once per session unless forced
+    fetch(API_BASE + '/get-config')
+      .then(r => r.json())
+      .then(cfg => {
+        settingsLoaded = true;
+        populateSettingsForm(cfg);
+      })
+      .catch(() => {
+        showToast('Could not load configuration from device.', 'error');
+      });
+  }
+
+  function populateSettingsForm(cfg) {
+    const set = (id, val) => {
+      const el = document.getElementById(id);
+      if (!el || val === undefined || val === null) return;
+      if (el.type === 'checkbox') {
+        el.checked = (val === '1' || val === 'true' || val === true);
+      } else {
+        el.value = val;
+      }
+    };
+
+    set('cfg-hotspot-ssid',     cfg.HOTSPOT_SSID);
+    set('cfg-hotspot-band',     cfg.HOTSPOT_BAND);
+    set('cfg-hotspot-security', cfg.HOTSPOT_SECURITY);
+    set('cfg-auto-start-hotspot', cfg.AUTO_START_HOTSPOT);
+
+    set('cfg-port',          cfg.PORT);
+    set('cfg-bind-address',  cfg.BIND_ADDRESS);
+    set('cfg-poll-interval', cfg.POLL_INTERVAL);
+    set('cfg-log-level',     cfg.LOG_LEVEL);
+    set('cfg-usb-autodetect', cfg.USB_TETHER_AUTODETECT);
+
+    // Show masked password hint
+    const maskedEl = document.getElementById('cfg-hotspot-key-masked');
+    if (maskedEl && cfg.HOTSPOT_KEY_MASKED) {
+      maskedEl.textContent = 'Current: ' + cfg.HOTSPOT_KEY_MASKED;
+    }
+  }
+
+  /**
+   * Collect fields for a group and POST them one-by-one to set-config.
+   * group = 'hotspot' | 'server'
+   */
+  function saveSettingsGroup(group, btn) {
+    const fieldMap = {
+      hotspot: [
+        { id: 'cfg-hotspot-ssid',        field: 'HOTSPOT_SSID',        type: 'text' },
+        { id: 'cfg-hotspot-key',         field: 'HOTSPOT_KEY',         type: 'password', skipEmpty: true },
+        { id: 'cfg-hotspot-band',        field: 'HOTSPOT_BAND',        type: 'select' },
+        { id: 'cfg-hotspot-security',    field: 'HOTSPOT_SECURITY',    type: 'select' },
+        { id: 'cfg-auto-start-hotspot',  field: 'AUTO_START_HOTSPOT',  type: 'checkbox' },
+      ],
+      server: [
+        { id: 'cfg-port',          field: 'PORT',                   type: 'number' },
+        { id: 'cfg-bind-address',  field: 'BIND_ADDRESS',           type: 'text' },
+        { id: 'cfg-poll-interval', field: 'POLL_INTERVAL',          type: 'number' },
+        { id: 'cfg-log-level',     field: 'LOG_LEVEL',              type: 'select' },
+        { id: 'cfg-usb-autodetect', field: 'USB_TETHER_AUTODETECT', type: 'checkbox' },
+      ]
+    };
+
+    const fields = fieldMap[group] || [];
+    const promises = [];
+
+    fields.forEach(f => {
+      const el = document.getElementById(f.id);
+      if (!el) return;
+      let value;
+      if (f.type === 'checkbox') {
+        value = el.checked ? '1' : '0';
+      } else {
+        value = el.value.trim();
+      }
+      if (f.skipEmpty && !value) return; // skip blank password = keep existing
+
+      promises.push(
+        fetch(API_BASE + '/set-config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ field: f.field, value: value })
+        }).then(r => r.json())
+      );
+    });
+
+    if (promises.length === 0) {
+      showToast('Nothing to save.', 'info');
+      return;
+    }
+
+    btn.classList.add('saving');
+    btn.textContent = 'Saving…';
+
+    Promise.all(promises).then(results => {
+      const errors = results.filter(r => !r.success);
+      if (errors.length > 0) {
+        const msg = errors.map(e => e.error).join('; ');
+        showToast('Save error: ' + msg, 'error');
+      } else {
+        showToast('Settings saved successfully!', 'success');
+        btn.classList.add('saved');
+        btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg> Saved!';
+        setTimeout(() => {
+          btn.classList.remove('saved');
+          btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg> Save ' + (group === 'hotspot' ? 'Hotspot' : 'Server') + ' Settings';
+        }, 2500);
+        // Reset loaded flag so next open re-fetches
+        settingsLoaded = false;
+
+        // If poll interval changed, update live
+        if (group === 'server') {
+          const newInterval = parseInt(document.getElementById('cfg-poll-interval')?.value);
+          if (newInterval >= 500 && newInterval !== pollIntervalMs) {
+            pollIntervalMs = newInterval;
+            clearInterval(pollTimer);
+            pollTimer = setInterval(fetchOverallStatus, pollIntervalMs);
+          }
+        }
+      }
+    }).catch(() => {
+      showToast('Network error while saving settings.', 'error');
+    }).finally(() => {
+      btn.classList.remove('saving');
+      if (!btn.classList.contains('saved')) {
+        btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg> Save ' + (group === 'hotspot' ? 'Hotspot' : 'Server') + ' Settings';
+      }
+    });
+  }
+
+  function setupSettingsListeners() {
+    // Save buttons
+    document.querySelectorAll('.settings-save-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const group = btn.dataset.group;
+        saveSettingsGroup(group, btn);
+      });
+    });
+
+    // Password visibility toggle
+    const eyeBtn = document.getElementById('btn-toggle-key-visibility');
+    const keyInput = document.getElementById('cfg-hotspot-key');
+    const eyeShow = document.getElementById('eye-icon-show');
+    const eyeHide = document.getElementById('eye-icon-hide');
+
+    if (eyeBtn && keyInput) {
+      eyeBtn.addEventListener('click', () => {
+        const isHidden = keyInput.type === 'password';
+        keyInput.type = isHidden ? 'text' : 'password';
+        if (eyeShow) eyeShow.style.display = isHidden ? 'none' : '';
+        if (eyeHide) eyeHide.style.display = isHidden ? '' : 'none';
+      });
+    }
   }
 
   // Start when DOM is ready
