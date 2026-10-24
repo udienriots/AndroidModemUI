@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Universal Android Modem UI</title>
   <meta name="description" content="Offline web control interface for Android Android 13 Custom ROM Modem and Router Magisk Module.">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=2.2">
 </head>
 <body>
   <!-- Top Navigation Header -->
@@ -143,6 +143,34 @@
           <canvas id="traffic-chart" width="800" height="150"></canvas>
         </div>
       </div>
+
+      <!-- Usage Summary Card (Daily/Weekly) -->
+      <div class="card usage-summary-card">
+        <div class="card-header">
+          <div class="card-title-group">
+            <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 10h.01"/><path d="M10 10h.01"/><path d="M14 10h.01"/><path d="M18 10h.01"/></svg>
+            <h2 class="card-title">Usage Summary</h2>
+          </div>
+          <div class="usage-toggle">
+            <button class="usage-toggle-btn active" id="usage-toggle-daily">Daily</button>
+            <button class="usage-toggle-btn" id="usage-toggle-weekly">Weekly</button>
+          </div>
+        </div>
+        <div class="usage-summary-metrics">
+          <div>
+            <span class="metric-label">This Period</span>
+            <span class="metric-value" id="usage-this-period">--</span>
+          </div>
+          <div>
+            <span class="metric-label">Average/Day</span>
+            <span class="metric-value" id="usage-average-day">--</span>
+          </div>
+        </div>
+        <div class="usage-summary-chart-wrap" style="margin-top:10px;">
+          <canvas id="usage-summary-chart" width="800" height="120"></canvas>
+        </div>
+      </div>
+
 
       <!-- Quick Controls & Cellular Overview Grid -->
       <div class="dashboard-grid">
@@ -886,6 +914,70 @@
             </div>
           </div>
 
+          <!-- Card: ADB & Developer -->
+          <div class="card settings-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+                <h3 class="card-title">ADB &amp; Developer</h3>
+              </div>
+              <span class="settings-badge" style="background:rgba(239,68,68,.15);color:#ef4444">Developer</span>
+            </div>
+            <div class="settings-fields">
+              <div class="settings-field settings-toggle-field">
+                <div>
+                  <label class="settings-label" for="cfg-adb-tcp">ADB over Wi-Fi (TCP port 5555)</label>
+                  <span class="settings-hint">Enable wireless ADB debugging over the network. Connect from PC with: <code>adb connect &lt;IP&gt;:5555</code></span>
+                </div>
+                <label class="toggle-switch sm">
+                  <input type="checkbox" id="cfg-adb-tcp" name="ADB_TCP_ENABLED">
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="settings-field" id="adb-tcp-info-box" style="display:none">
+                <div class="alert-box info">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+                  <span>ADB TCP active — connect from PC: <code id="adb-connect-cmd">adb connect 192.168.43.1:5555</code></span>
+                </div>
+              </div>
+            </div>
+            <div class="settings-card-footer">
+              <span class="settings-hint" style="font-size:11px;opacity:.6">⚠ ADB over Wi-Fi allows remote shell access. Only enable on trusted networks.</span>
+            </div>
+          </div>
+
+          <!-- Card: Auto-Boot on Charge -->
+          <div class="card settings-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                <h3 class="card-title">Auto-Boot on Charge</h3>
+              </div>
+              <span class="settings-badge" id="badge-autoboot" style="background:rgba(16,185,129,.15);color:#10b981">Active</span>
+            </div>
+            <div class="settings-fields">
+              <div class="settings-field settings-toggle-field">
+                <div>
+                  <label class="settings-label" for="cfg-autoboot">Auto-Boot on Plugged In</label>
+                  <span class="settings-hint">Automatically power on the device when a USB charger or power cable is connected. Minimum battery threshold: 5%.</span>
+                </div>
+                <label class="toggle-switch sm">
+                  <input type="checkbox" id="cfg-autoboot" checked>
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="settings-field" id="autoboot-status-box" style="display:none">
+                <div class="alert-box info" id="autoboot-alert-box">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span id="autoboot-status-msg">Auto-Boot on Charge is active. Device will power on when plugged in.</span>
+                </div>
+              </div>
+            </div>
+            <div class="settings-card-footer">
+              <span class="settings-hint" style="font-size:11px;opacity:.6">Installed into boot ramdisk. Toggle instant on/off anytime.</span>
+            </div>
+          </div>
+
         </div>
 
         <!-- Info Banner -->
@@ -1020,6 +1112,6 @@
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=2.3"></script>
 </body>
 </html>

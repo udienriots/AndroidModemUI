@@ -147,6 +147,24 @@ case "$ENDPOINT" in
         fi
         ;;
 
+    adb-tcp)
+        if [ "$REQUEST_METHOD" = "POST" ]; then
+            ACTION=$(parse_state "$POST_DATA")
+            "$MODEMCTL" adb-tcp "${ACTION:-status}"
+        else
+            "$MODEMCTL" adb-tcp status
+        fi
+        ;;
+
+    autoboot)
+        if [ "$REQUEST_METHOD" = "POST" ]; then
+            ACTION=$(parse_state "$POST_DATA")
+            "$MODEMCTL" autoboot "${ACTION:-status}"
+        else
+            "$MODEMCTL" autoboot status
+        fi
+        ;;
+
     *)
         printf '{"success": false, "error": "Unknown endpoint: %s"}' "$ENDPOINT"
         ;;

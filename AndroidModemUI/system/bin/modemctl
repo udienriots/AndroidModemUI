@@ -22,9 +22,9 @@ log_event() {
         *password*|*psk*|*pin*|*pwd*) message="[REDACTED SENSITIVE DATA]" ;;
     esac
     local entry="[$(date '+%Y-%m-%d %H:%M:%S')] [$level] $message"
-    echo "$entry" >> "$LOG_FILE" 2>/dev/null
-    echo "$entry" >> "/cache/modem-web.log" 2>/dev/null
-    echo "$entry" >> "/data/local/tmp/modem-web.log" 2>/dev/null
+    [ -d "/data/adb/modem-ui" ] && echo "$entry" >> "$LOG_FILE" 2>/dev/null
+    [ -d "/cache" ] && echo "$entry" >> "/cache/modem-web.log" 2>/dev/null
+    [ -d "/data/local/tmp" ] && echo "$entry" >> "/data/local/tmp/modem-web.log" 2>/dev/null
 }
 
 # Determine if running in Android environment
@@ -1589,6 +1589,213 @@ set_config() {
 }
 
 ##########################################################################################
+# ADB OVER TCP (Wireless ADB)
+##########################################################################################
+get_adb_tcp_status() {
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        local port=$(getprop service.adb.tcp.port 2>/dev/null | tr -d ' \r\n')
+        local persist_port=$(getprop persist.adb.tcp.port 2>/dev/null | tr -d ' \r\n')
+
+        if [ "$port" = "5555" ] || [ "$persist_port" = "5555" ]; then
+            echo "enabled"
+        elif [ -n "$port" ] && [ "$port" != "-1" ] && [ "$port" != "0" ] && [ "$port" != "" ]; then
+            echo "enabled"
+        else
+            echo "disabled"
+        fi
+    else
+        if [ -f "/tmp/mock_adb_tcp" ]; then
+            cat "/tmp/mock_adb_tcp"
+        elif [ -f "/data/adb/modem-ui/adb_tcp_state" ]; then
+            cat "/data/adb/modem-ui/adb_tcp_state"
+        else
+            echo "disabled"
+        fi
+    fi
+}
+
+set_adb_tcp() {
+    local target=$(sanitize_arg "$1")
+    if ! check_root; then
+        echo '{"success": false, "error": "Root access is required."}'
+        return 1
+    fi
+
+    log_event "INFO" "Request to change ADB TCP to: $target"
+
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        if [ "$target" = "on" ] || [ "$target" = "1" ] || [ "$target" = "enable" ] || [ "$target" = "true" ]; then
+            setprop service.adb.tcp.port 5555 2>/dev/null
+            setprop persist.adb.tcp.port 5555 2>/dev/null
+
+            # Persist across reboots via modem.conf
+            local conf="/data/adb/modem-ui/modem.conf"
+            if [ -f "$conf" ]; then
+                if grep -q "^ADB_TCP_ENABLED=" "$conf"; then
+                    sed -i "s|^ADB_TCP_ENABLED=.*|ADB_TCP_ENABLED=1|" "$conf"
+                else
+                    echo "ADB_TCP_ENABLED=1" >> "$conf"
+                fi
+            fi
+
+            # Restart adbd to apply
+            stop adbd 2>/dev/null
+            start adbd 2>/dev/null
+            setprop ctl.restart adbd 2>/dev/null
+            killall -9 adbd 2>/dev/null
+
+            echo "enabled" > /data/adb/modem-ui/adb_tcp_state 2>/dev/null
+            sleep 1
+            local new_status=$(get_adb_tcp_status)
+            local device_ip=$(ip route get 8.8.8.8 2>/dev/null | grep -oE "src [0-9.]+" | head -n 1 | cut -d' ' -f2)
+            [ -z "$device_ip" ] && device_ip="192.168.43.1"
+            log_event "INFO" "ADB TCP enabled on port 5555. Connect: adb connect $device_ip:5555"
+            echo "{\"success\": true, \"status\": \"$new_status\", \"port\": 5555, \"connect_cmd\": \"adb connect $device_ip:5555\"}"
+        elif [ "$target" = "off" ] || [ "$target" = "0" ] || [ "$target" = "disable" ] || [ "$target" = "false" ]; then
+            setprop service.adb.tcp.port -1 2>/dev/null
+            setprop persist.adb.tcp.port -1 2>/dev/null
+
+            local conf="/data/adb/modem-ui/modem.conf"
+            if [ -f "$conf" ]; then
+                if grep -q "^ADB_TCP_ENABLED=" "$conf"; then
+                    sed -i "s|^ADB_TCP_ENABLED=.*|ADB_TCP_ENABLED=0|" "$conf"
+                else
+                    echo "ADB_TCP_ENABLED=0" >> "$conf"
+                fi
+            fi
+
+            stop adbd 2>/dev/null
+            start adbd 2>/dev/null
+            setprop ctl.restart adbd 2>/dev/null
+            killall -9 adbd 2>/dev/null
+
+            echo "disabled" > /data/adb/modem-ui/adb_tcp_state 2>/dev/null
+            sleep 1
+            local new_status=$(get_adb_tcp_status)
+            log_event "INFO" "ADB TCP disabled."
+            echo "{\"success\": true, \"status\": \"$new_status\", \"port\": 0}"
+        else
+            echo '{"success": false, "error": "Invalid argument for adb-tcp. Use on or off."}'
+            return 1
+        fi
+    else
+        # Mock mode
+        if [ "$target" = "on" ] || [ "$target" = "1" ] || [ "$target" = "enable" ] || [ "$target" = "true" ]; then
+            echo "enabled" > /tmp/mock_adb_tcp 2>/dev/null
+            [ -d "/data/adb/modem-ui" ] && echo "enabled" > /data/adb/modem-ui/adb_tcp_state 2>/dev/null
+            echo '{"success": true, "status": "enabled", "port": 5555, "connect_cmd": "adb connect 192.168.43.1:5555"}'
+        else
+            echo "disabled" > /tmp/mock_adb_tcp 2>/dev/null
+            [ -d "/data/adb/modem-ui" ] && echo "disabled" > /data/adb/modem-ui/adb_tcp_state 2>/dev/null
+            echo '{"success": true, "status": "disabled", "port": 0}'
+        fi
+    fi
+}
+
+##########################################################################################
+# AUTO-BOOT ON CHARGE
+##########################################################################################
+get_autoboot_status() {
+    if [ "$IS_ANDROID" -ne 1 ]; then
+        if [ -f "/tmp/mock_autoboot_state" ]; then
+            cat "/tmp/mock_autoboot_state"
+            return
+        fi
+        echo "installed"
+        return
+    fi
+
+    local data_dir="/data/adb/modem-ui"
+    # Check if user explicitly disabled auto-boot
+    if [ -f "$data_dir/autoboot_disabled" ] || [ -f "/cache/autoboot_disabled" ]; then
+        echo "disabled"
+    elif [ -f "$data_dir/autoboot_installed" ] || [ -f "$data_dir/autoboot-backup/backup_boot.img" ]; then
+        echo "installed"
+    elif [ -f "$data_dir/modem.conf" ] && grep -q "^AUTOBOOT_ON_CHARGE=1" "$data_dir/modem.conf"; then
+        echo "installed"
+    elif [ -f "$data_dir/modem.conf" ] && grep -q "^AUTOBOOT_ON_CHARGE=0" "$data_dir/modem.conf"; then
+        echo "disabled"
+    else
+        # Default: auto-boot is enabled since customize.sh installs it automatically
+        echo "installed"
+    fi
+}
+
+set_autoboot() {
+    local target=$(sanitize_arg "$1")
+    if ! check_root; then
+        echo '{"success": false, "error": "Root access is required."}'
+        return 1
+    fi
+
+    log_event "INFO" "Request to change Auto-Boot to: $target"
+
+    local data_dir="/data/adb/modem-ui"
+    local conf="$data_dir/modem.conf"
+    mkdir -p "$data_dir" 2>/dev/null
+
+    if [ "$IS_ANDROID" -eq 1 ]; then
+        if [ "$target" = "on" ] || [ "$target" = "1" ] || [ "$target" = "enable" ] || [ "$target" = "true" ] || [ "$target" = "install" ]; then
+            # Remove disable flags
+            rm -f "$data_dir/autoboot_disabled" 2>/dev/null
+            rm -f "/cache/autoboot_disabled" 2>/dev/null
+            rm -f "/persist/autoboot_disabled" 2>/dev/null
+            rm -f "/metadata/autoboot_disabled" 2>/dev/null
+
+            # Mark as installed
+            echo "1" > "$data_dir/autoboot_installed" 2>/dev/null
+
+            # Update modem.conf
+            if [ -f "$conf" ]; then
+                if grep -q "^AUTOBOOT_ON_CHARGE=" "$conf"; then
+                    sed -i "s|^AUTOBOOT_ON_CHARGE=.*|AUTOBOOT_ON_CHARGE=1|" "$conf"
+                else
+                    echo "AUTOBOOT_ON_CHARGE=1" >> "$conf"
+                fi
+            fi
+
+            log_event "INFO" "Auto-Boot on charge enabled."
+            echo '{"success": true, "status": "installed", "message": "Auto-boot on charge enabled."}'
+        elif [ "$target" = "off" ] || [ "$target" = "0" ] || [ "$target" = "disable" ] || [ "$target" = "false" ] || [ "$target" = "remove" ]; then
+            # Create disable flags across data and unencrypted partitions
+            touch "$data_dir/autoboot_disabled" 2>/dev/null
+            touch "/cache/autoboot_disabled" 2>/dev/null
+            touch "/persist/autoboot_disabled" 2>/dev/null
+            touch "/metadata/autoboot_disabled" 2>/dev/null
+
+            # Update modem.conf
+            if [ -f "$conf" ]; then
+                if grep -q "^AUTOBOOT_ON_CHARGE=" "$conf"; then
+                    sed -i "s|^AUTOBOOT_ON_CHARGE=.*|AUTOBOOT_ON_CHARGE=0|" "$conf"
+                else
+                    echo "AUTOBOOT_ON_CHARGE=0" >> "$conf"
+                fi
+            fi
+
+            log_event "INFO" "Auto-Boot on charge disabled."
+            echo '{"success": true, "status": "disabled", "message": "Auto-boot on charge disabled."}'
+        else
+            echo '{"success": false, "error": "Invalid argument for autoboot. Use on or off."}'
+            return 1
+        fi
+    else
+        # Mock mode
+        if [ "$target" = "on" ] || [ "$target" = "1" ] || [ "$target" = "enable" ] || [ "$target" = "install" ]; then
+            echo "installed" > "/tmp/mock_autoboot_state" 2>/dev/null
+            [ -d "$data_dir" ] && echo "1" > "$data_dir/autoboot_installed" 2>/dev/null
+            echo '{"success": true, "status": "installed", "message": "Auto-boot on charge enabled."}'
+        elif [ "$target" = "off" ] || [ "$target" = "0" ] || [ "$target" = "disable" ] || [ "$target" = "remove" ]; then
+            echo "disabled" > "/tmp/mock_autoboot_state" 2>/dev/null
+            [ -d "$data_dir" ] && touch "$data_dir/autoboot_disabled" 2>/dev/null
+            echo '{"success": true, "status": "disabled", "message": "Auto-boot on charge disabled."}'
+        else
+            echo '{"success": false, "error": "Invalid argument for autoboot. Use on or off."}'
+            return 1
+        fi
+    fi
+}
+
+##########################################################################################
 # MAIN DISPATCHER (PRD Section 27)
 ##########################################################################################
 CMD="$1"
@@ -1673,8 +1880,32 @@ case "$CMD" in
         # ARG = FIELD, $3 = VALUE
         set_config "$ARG" "$3"
         ;;
+    adb-tcp)
+        if [ -z "$ARG" ] || [ "$ARG" = "status" ]; then
+            st=$(get_adb_tcp_status)
+            if [ "$st" = "enabled" ] && [ "$IS_ANDROID" -eq 1 ]; then
+                device_ip=$(ip route get 8.8.8.8 2>/dev/null | grep -oE "src [0-9.]+" | head -n 1 | cut -d' ' -f2)
+                [ -z "$device_ip" ] && device_ip="192.168.43.1"
+                echo "{\"success\": true, \"status\": \"$st\", \"port\": 5555, \"connect_cmd\": \"adb connect $device_ip:5555\"}"
+            elif [ "$st" = "enabled" ]; then
+                echo "{\"success\": true, \"status\": \"$st\", \"port\": 5555, \"connect_cmd\": \"adb connect 192.168.43.1:5555\"}"
+            else
+                echo "{\"success\": true, \"status\": \"$st\", \"port\": 0}"
+            fi
+        else
+            set_adb_tcp "$ARG"
+        fi
+        ;;
+    autoboot)
+        if [ -z "$ARG" ] || [ "$ARG" = "status" ]; then
+            st=$(get_autoboot_status)
+            echo "{\"success\": true, \"status\": \"$st\"}"
+        else
+            set_autoboot "$ARG"
+        fi
+        ;;
     *)
-        echo "{\"success\": false, \"error\": \"Unknown command: $CMD. Available: status, network, interfaces, hotspot, usb-tether, mobile-data, airplane, clients, system, logs, sms, sms-delete, reboot, get-config, set-config\"}"
+        echo "{\"success\": false, \"error\": \"Unknown command: $CMD. Available: status, network, interfaces, hotspot, usb-tether, mobile-data, airplane, clients, system, logs, sms, sms-delete, reboot, get-config, set-config, adb-tcp, autoboot\"}"
         exit 1
         ;;
 esac

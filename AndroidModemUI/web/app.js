@@ -1084,11 +1084,42 @@
 
   function loadSettings() {
     if (settingsLoaded) return; // only fetch once per session unless forced
-    fetch(API_BASE + '/get-config')
-      .then(r => r.json())
-      .then(cfg => {
+
+    // Load config, ADB TCP, and Auto-boot status in parallel
+    const configPromise = fetch(API_BASE + '/get-config').then(r => r.json());
+    const adbPromise = fetch(API_BASE + '/adb-tcp').then(r => r.json()).catch(() => null);
+    const autobootPromise = fetch(API_BASE + '/autoboot').then(r => r.json()).catch(() => null);
+
+    Promise.all([configPromise, adbPromise, autobootPromise])
+      .then(([cfg, adbData, autobootData]) => {
         settingsLoaded = true;
         populateSettingsForm(cfg);
+
+        // Populate ADB TCP toggle
+        const adbToggle = document.getElementById('cfg-adb-tcp');
+        const adbInfoBox = document.getElementById('adb-tcp-info-box');
+        const adbCmd = document.getElementById('adb-connect-cmd');
+        if (adbToggle && adbData) {
+          const isOn = adbData.status === 'enabled';
+          adbToggle.checked = isOn;
+          if (adbInfoBox) adbInfoBox.style.display = isOn ? '' : 'none';
+          if (adbCmd && adbData.connect_cmd) adbCmd.textContent = adbData.connect_cmd;
+        }
+
+        // Populate Auto-boot toggle
+        const autobootToggle = document.getElementById('cfg-autoboot');
+        const autobootBox = document.getElementById('autoboot-status-box');
+        const autobootBadge = document.getElementById('badge-autoboot');
+        if (autobootToggle && autobootData) {
+          const isInstalled = (autobootData.status === 'installed' || autobootData.status === 'enabled');
+          autobootToggle.checked = isInstalled;
+          if (autobootBox) autobootBox.style.display = isInstalled ? '' : 'none';
+          if (autobootBadge) {
+            autobootBadge.textContent = isInstalled ? 'Active' : 'Disabled';
+            autobootBadge.style.color = isInstalled ? '#10b981' : '#6b7280';
+            autobootBadge.style.background = isInstalled ? 'rgba(16,185,129,.15)' : 'rgba(107,114,128,.15)';
+          }
+        }
       })
       .catch(() => {
         showToast('Could not load configuration from device.', 'error');
@@ -1234,6 +1265,95 @@
         keyInput.type = isHidden ? 'text' : 'password';
         if (eyeShow) eyeShow.style.display = isHidden ? 'none' : '';
         if (eyeHide) eyeHide.style.display = isHidden ? '' : 'none';
+      });
+    }
+
+    // ADB TCP toggle — live toggle via API (not part of save groups)
+    const adbToggle = document.getElementById('cfg-adb-tcp');
+    if (adbToggle) {
+      adbToggle.addEventListener('change', () => {
+        const state = adbToggle.checked ? 'on' : 'off';
+        adbToggle.disabled = true;
+        showToast(`${state === 'on' ? 'Enabling' : 'Disabling'} ADB over Wi-Fi...`, 'info');
+
+        fetch(API_BASE + '/adb-tcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: state })
+        })
+        .then(r => r.json())
+        .then(data => {
+          adbToggle.disabled = false;
+          if (data.success) {
+            const isOn = data.status === 'enabled';
+            adbToggle.checked = isOn;
+            const infoBox = document.getElementById('adb-tcp-info-box');
+            const cmdEl = document.getElementById('adb-connect-cmd');
+            if (infoBox) infoBox.style.display = isOn ? '' : 'none';
+            if (cmdEl && data.connect_cmd) cmdEl.textContent = data.connect_cmd;
+            showToast(
+              isOn ? `ADB TCP enabled! Connect: ${data.connect_cmd || 'adb connect <IP>:5555'}` : 'ADB TCP disabled.',
+              'success'
+            );
+          } else {
+            adbToggle.checked = !adbToggle.checked;
+            showToast('Failed: ' + (data.error || 'Unknown error'), 'error');
+          }
+        })
+        .catch(() => {
+          adbToggle.disabled = false;
+          adbToggle.checked = !adbToggle.checked;
+          showToast('Network error toggling ADB TCP.', 'error');
+        });
+      });
+    }
+
+    // Auto-Boot on Charge toggle — live toggle via API
+    const autobootToggle = document.getElementById('cfg-autoboot');
+    if (autobootToggle) {
+      autobootToggle.addEventListener('change', () => {
+        const state = autobootToggle.checked ? 'on' : 'off';
+        autobootToggle.disabled = true;
+        showToast(
+          state === 'on' ? 'Enabling Auto-Boot on Charge...' : 'Disabling Auto-Boot on Charge...',
+          'info'
+        );
+
+        fetch(API_BASE + '/autoboot', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: state })
+        })
+        .then(r => r.json())
+        .then(data => {
+          autobootToggle.disabled = false;
+          if (data.success) {
+            const isInstalled = (data.status === 'installed' || data.status === 'enabled');
+            autobootToggle.checked = isInstalled;
+            const autobootBox = document.getElementById('autoboot-status-box');
+            const autobootBadge = document.getElementById('badge-autoboot');
+            if (autobootBox) autobootBox.style.display = isInstalled ? '' : 'none';
+            if (autobootBadge) {
+              autobootBadge.textContent = isInstalled ? 'Active' : 'Disabled';
+              autobootBadge.style.color = isInstalled ? '#10b981' : '#6b7280';
+              autobootBadge.style.background = isInstalled ? 'rgba(16,185,129,.15)' : 'rgba(107,114,128,.15)';
+            }
+            showToast(
+              isInstalled
+                ? 'Auto-Boot on Charge enabled! Device will auto-boot when plugged in.'
+                : 'Auto-Boot on Charge disabled.',
+              'success'
+            );
+          } else {
+            autobootToggle.checked = !autobootToggle.checked;
+            showToast('Failed: ' + (data.error || 'Unknown error'), 'error');
+          }
+        })
+        .catch(() => {
+          autobootToggle.disabled = false;
+          autobootToggle.checked = !autobootToggle.checked;
+          showToast('Network error while configuring Auto-Boot.', 'error');
+        });
       });
     }
   }

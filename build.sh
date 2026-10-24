@@ -26,6 +26,8 @@ chmod +x "$MODULE_DIR/post-fs-data.sh" 2>/dev/null || true
 chmod +x "$MODULE_DIR/uninstall.sh" 2>/dev/null || true
 chmod +x "$MODULE_DIR/system/bin/"* 2>/dev/null || true
 chmod +x "$MODULE_DIR/web/cgi-bin/"* 2>/dev/null || true
+chmod +x "$MODULE_DIR/scripts/"*.sh 2>/dev/null || true
+chmod +x "$MODULE_DIR/scripts/files/"*.sh 2>/dev/null || true
 
 # Remove old zip if present
 rm -f "$OUTPUT_ZIP"
@@ -42,6 +44,7 @@ zip -r9 "$OUTPUT_ZIP" \
     config/ \
     system/ \
     web/ \
+    scripts/ \
     -x "*.DS_Store" "*~" "*.git*"
 
 cd "$WORKSPACE_DIR"

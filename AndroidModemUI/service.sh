@@ -102,6 +102,46 @@ if [ -f "$CONFIG_FILE" ] && ! grep -q "AUTO_START_HOTSPOT=" "$CONFIG_FILE"; then
     echo "AUTO_START_HOTSPOT=1" >> "$CONFIG_FILE"
 fi
 
+# Ensure ADB_TCP_ENABLED key exists
+if [ -f "$CONFIG_FILE" ] && ! grep -q "ADB_TCP_ENABLED=" "$CONFIG_FILE"; then
+    echo "ADB_TCP_ENABLED=0" >> "$CONFIG_FILE"
+fi
+
+# Ensure AUTOBOOT_ON_CHARGE key exists
+if [ -f "$CONFIG_FILE" ] && ! grep -q "AUTOBOOT_ON_CHARGE=" "$CONFIG_FILE"; then
+    echo "AUTOBOOT_ON_CHARGE=1" >> "$CONFIG_FILE"
+fi
+
+##########################################################################################
+# 5b. Apply ADB over TCP setting from config
+##########################################################################################
+ADB_TCP_ENABLED=0
+AUTOBOOT_ON_CHARGE=1
+[ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
+if [ "$ADB_TCP_ENABLED" = "1" ]; then
+    log_msg "Enabling ADB over TCP on port 5555 (from modem.conf)..."
+    setprop service.adb.tcp.port 5555 2>/dev/null
+    setprop persist.adb.tcp.port 5555 2>/dev/null
+    stop adbd 2>/dev/null
+    start adbd 2>/dev/null
+    setprop ctl.restart adbd 2>/dev/null
+    killall -9 adbd 2>/dev/null
+    log_msg "ADB TCP enabled on port 5555."
+fi
+
+# Sync Auto-Boot state with flag files
+if [ "$AUTOBOOT_ON_CHARGE" = "0" ]; then
+    touch "$DATA_DIR/autoboot_disabled" 2>/dev/null
+    touch "/cache/autoboot_disabled" 2>/dev/null
+    touch "/persist/autoboot_disabled" 2>/dev/null
+    touch "/metadata/autoboot_disabled" 2>/dev/null
+elif [ "$AUTOBOOT_ON_CHARGE" = "1" ]; then
+    rm -f "$DATA_DIR/autoboot_disabled" 2>/dev/null
+    rm -f "/cache/autoboot_disabled" 2>/dev/null
+    rm -f "/persist/autoboot_disabled" 2>/dev/null
+    rm -f "/metadata/autoboot_disabled" 2>/dev/null
+fi
+
 ##########################################################################################
 # 6. Ensure binary permissions
 ##########################################################################################
