@@ -8,6 +8,7 @@
 # RESOLVE MODULE DIRECTORY robustly
 ##########################################################################################
 SELF="$0"
+umask 077
 while [ -L "$SELF" ]; do SELF=$(readlink "$SELF"); done
 MODDIR=$(cd "$(dirname "$SELF")" && pwd)
 
@@ -29,11 +30,11 @@ PID_FILE="$DATA_DIR/modem-web.pid"
 CONFIG_FILE="$DATA_DIR/modem.conf"
 
 mkdir -p "$DATA_DIR" 2>/dev/null
-chmod 777 "$DATA_DIR" 2>/dev/null
+chmod 700 "$DATA_DIR" 2>/dev/null
 
 # Rotate log on boot to keep it fresh
 echo "" > "$LOG_FILE" 2>/dev/null
-chmod 666 "$LOG_FILE" 2>/dev/null
+chmod 600 "$LOG_FILE" 2>/dev/null
 
 log_msg() {
     local msg="[$(date '+%Y-%m-%d %H:%M:%S')] [SERVICE] $1"
@@ -84,8 +85,8 @@ echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
 # 4. Open Web UI port in firewall (guaranteed before httpd starts)
 ##########################################################################################
 PORT=8080
-[ -f "$DATA_DIR/modem.conf" ]  && . "$DATA_DIR/modem.conf"
-[ -f "$MODDIR/config/modem.conf" ] && . "$MODDIR/config/modem.conf"
+[ -f "$DATA_DIR/modem.conf" ] && PORT=$(sed -n 's/^PORT=//p' "$DATA_DIR/modem.conf" | tail -n 1)
+[ -z "$PORT" ] && [ -f "$MODDIR/config/modem.conf" ] && PORT=$(sed -n 's/^PORT=//p' "$MODDIR/config/modem.conf" | tail -n 1)
 
 iptables -D INPUT -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null || true
 iptables -I INPUT 1 -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null
@@ -117,7 +118,8 @@ fi
 ##########################################################################################
 ADB_TCP_ENABLED=0
 AUTOBOOT_ON_CHARGE=1
-[ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
+[ -f "$CONFIG_FILE" ] && ADB_TCP_ENABLED=$(sed -n 's/^ADB_TCP_ENABLED=//p' "$CONFIG_FILE" | tail -n 1)
+[ -f "$CONFIG_FILE" ] && AUTOBOOT_ON_CHARGE=$(sed -n 's/^AUTOBOOT_ON_CHARGE=//p' "$CONFIG_FILE" | tail -n 1)
 if [ "$ADB_TCP_ENABLED" = "1" ]; then
     log_msg "Enabling ADB over TCP on port 5555 (from modem.conf)..."
     setprop service.adb.tcp.port 5555 2>/dev/null

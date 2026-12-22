@@ -9,7 +9,18 @@ export PATH="/data/adb/magisk:/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/sy
 
 LOG_FILE="/data/adb/modem-ui/modem-web.log"
 CONFIG_FILE="/data/adb/modem-ui/modem.conf"
-[ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
+
+read_config_key() {
+    local key="$1"
+    local default_value="$2"
+    local conf="$CONFIG_FILE"
+    [ -f "$conf" ] || conf="/data/adb/modem-ui/modem.conf"
+    [ -f "$conf" ] || { printf '%s' "$default_value"; return 0; }
+    local value
+    value=$(sed -n "s/^${key}=//p" "$conf" 2>/dev/null | tail -n 1 | tr -d '\r')
+    [ -n "$value" ] || value="$default_value"
+    printf '%s' "$value"
+}
 
 # Ensure log directory exists if running with root
 [ -d "/data/adb/modem-ui" ] || mkdir -p /data/adb/modem-ui 2>/dev/null
@@ -1434,7 +1445,7 @@ get_config() {
   "LOG_LEVEL": "INFO",
   "HOTSPOT_SSID": "AndroidModem",
   "HOTSPOT_BAND": "2.4GHz",
-  "HOTSPOT_KEY": "12345678",
+  "HOTSPOT_KEY_MASKED": "12****78",
   "HOTSPOT_SECURITY": "wpa2",
   "USB_TETHER_AUTODETECT": "1",
   "AUTO_START_HOTSPOT": "1"
@@ -1456,7 +1467,18 @@ EOF
     local USB_TETHER_AUTODETECT="1"
     local AUTO_START_HOTSPOT="1"
 
-    [ -f "$conf" ] && . "$conf" 2>/dev/null
+    if [ -f "$conf" ]; then
+        PORT=$(read_config_key "PORT" "$PORT")
+        BIND_ADDRESS=$(read_config_key "BIND_ADDRESS" "$BIND_ADDRESS")
+        POLL_INTERVAL=$(read_config_key "POLL_INTERVAL" "$POLL_INTERVAL")
+        LOG_LEVEL=$(read_config_key "LOG_LEVEL" "$LOG_LEVEL")
+        HOTSPOT_SSID=$(read_config_key "HOTSPOT_SSID" "$HOTSPOT_SSID")
+        HOTSPOT_BAND=$(read_config_key "HOTSPOT_BAND" "$HOTSPOT_BAND")
+        HOTSPOT_KEY=$(read_config_key "HOTSPOT_KEY" "")
+        HOTSPOT_SECURITY=$(read_config_key "HOTSPOT_SECURITY" "$HOTSPOT_SECURITY")
+        USB_TETHER_AUTODETECT=$(read_config_key "USB_TETHER_AUTODETECT" "$USB_TETHER_AUTODETECT")
+        AUTO_START_HOTSPOT=$(read_config_key "AUTO_START_HOTSPOT" "$AUTO_START_HOTSPOT")
+    fi
 
     # Mask key for security — never expose raw password in JSON
     local key_masked=""
@@ -1519,14 +1541,27 @@ set_config() {
     case "$field" in
         PORT)
             case "$sanitized" in
-                [0-9]*) : ;;
-                *) echo '{"success": false, "error": "PORT must be a number."}'; return 1 ;;
+                ''|*[!0-9]*)
+                    echo '{"success": false, "error": "PORT must be a number."}'; return 1 ;;
             esac
+            if [ "$sanitized" -lt 1 ] || [ "$sanitized" -gt 65535 ]; then
+                echo '{"success": false, "error": "PORT must be between 1 and 65535."}'; return 1
+            fi
             ;;
         POLL_INTERVAL)
             case "$sanitized" in
-                [0-9]*) : ;;
-                *) echo '{"success": false, "error": "POLL_INTERVAL must be a number."}'; return 1 ;;
+                ''|*[!0-9]*)
+                    echo '{"success": false, "error": "POLL_INTERVAL must be a number."}'; return 1 ;;
+            esac
+            if [ "$sanitized" -lt 500 ] || [ "$sanitized" -gt 60000 ]; then
+                echo '{"success": false, "error": "POLL_INTERVAL must be between 500 and 60000 ms."}'; return 1
+            fi
+            ;;
+        BIND_ADDRESS)
+            case "$sanitized" in
+                0.0.0.0|127.0.0.1|192.168.*|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*)
+                    : ;;
+                *) echo '{"success": false, "error": "BIND_ADDRESS must be a valid local IPv4 address."}'; return 1 ;;
             esac
             ;;
         HOTSPOT_KEY)
@@ -1576,15 +1611,35 @@ set_config() {
         return 0
     fi
 
+    local tmp_conf="${target_conf}.tmp.$$"
     if [ -f "$target_conf" ] && grep -q "^${field}=" "$target_conf"; then
-        # Update existing line
-        sed -i "s|^${field}=.*|${field}=${sanitized}|" "$target_conf"
+        sed "s|^${field}=.*|${field}=${sanitized}|" "$target_conf" > "$tmp_conf"
     else
-        # Append new key
-        echo "${field}=${sanitized}" >> "$target_conf"
+        cp "$target_conf" "$tmp_conf"
+        echo "${field}=${sanitized}" >> "$tmp_conf"
     fi
+    chmod 600 "$tmp_conf" 2>/dev/null
+    mv -f "$tmp_conf" "$target_conf"
 
-    log_event "INFO" "Config updated: $field=$sanitized"
+    case "$field" in
+        PORT|BIND_ADDRESS)
+            if [ "$IS_ANDROID" -eq 1 ] && [ -x "/data/adb/modules/android-modem-ui/system/bin/modem-web" ]; then
+                /data/adb/modules/android-modem-ui/system/bin/modem-web restart >/dev/null 2>&1
+            fi
+            ;;
+        HOTSPOT_SSID|HOTSPOT_BAND|HOTSPOT_KEY|HOTSPOT_SECURITY)
+            if [ "$IS_ANDROID" -eq 1 ]; then
+                set_hotspot off >/dev/null 2>&1
+                set_hotspot on >/dev/null 2>&1
+            fi
+            ;;
+    esac
+
+    if [ "$field" = "HOTSPOT_KEY" ]; then
+        log_event "INFO" "Config updated: HOTSPOT_KEY=[REDACTED]"
+    else
+        log_event "INFO" "Config updated: $field=$sanitized"
+    fi
     echo "{\"success\": true, \"field\": \"$field\", \"value\": \"$sanitized\"}"
 }
 

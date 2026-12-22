@@ -1,8 +1,8 @@
 id=android-modem-ui
 name=Universal Android Modem UI
-version=v2.5
-versionCode=250
+version=v2.5.1
+versionCode=2501
 author=udienriots
-description=Turn any Android device (Magisk rooted) into a dedicated modem/router with Auto-boot on charge, ADB over TCP, Wi-Fi Hotspot auto-start, SMS inbox, network controls, and offline Web UI.
+description=Android 10+ modem/router web UI; Magisk 20.4+ including v31.1 and Android 17/API 37. Boot-image auto-boot patch is opt-in on API 37.
 
 minMagisk=20400

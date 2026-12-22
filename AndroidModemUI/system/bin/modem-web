@@ -35,9 +35,9 @@ PID_FILE="$DATA_DIR/modem-web.pid"
 LOG_FILE="$DATA_DIR/modem-web.log"
 
 mkdir -p "$DATA_DIR" 2>/dev/null
-chmod 777 "$DATA_DIR" 2>/dev/null
+chmod 700 "$DATA_DIR" 2>/dev/null
 touch "$LOG_FILE" 2>/dev/null
-chmod 666 "$LOG_FILE" 2>/dev/null
+chmod 600 "$LOG_FILE" 2>/dev/null
 
 log_msg() {
     local level="$1"
@@ -56,11 +56,14 @@ BIND_ADDRESS=0.0.0.0
 POLL_INTERVAL=2000
 LOG_LEVEL=INFO
 
-# Load from data dir first (user-editable), fall back to module config
-if [ -f "$CONFIG_FILE" ]; then
-    . "$CONFIG_FILE"
-elif [ -f "$MODDIR/config/modem.conf" ]; then
-    . "$MODDIR/config/modem.conf"
+# Load key/value configuration without executing it as shell.
+CONF_SOURCE="$CONFIG_FILE"
+[ -f "$CONF_SOURCE" ] || CONF_SOURCE="$MODDIR/config/modem.conf"
+if [ -f "$CONF_SOURCE" ]; then
+    PORT=$(sed -n 's/^PORT=//p' "$CONF_SOURCE" | tail -n 1)
+    BIND_ADDRESS=$(sed -n 's/^BIND_ADDRESS=//p' "$CONF_SOURCE" | tail -n 1)
+    POLL_INTERVAL=$(sed -n 's/^POLL_INTERVAL=//p' "$CONF_SOURCE" | tail -n 1)
+    LOG_LEVEL=$(sed -n 's/^LOG_LEVEL=//p' "$CONF_SOURCE" | tail -n 1)
 fi
 
 ##########################################################################################
@@ -151,8 +154,11 @@ do_start() {
         rm -f "$PID_FILE"
     fi
     # Kill any orphaned httpd on our port
-    pkill -f "busybox httpd.*${PORT}" 2>/dev/null
-    pkill -f "httpd.*${PORT}" 2>/dev/null
+    if [ -f "$PID_FILE" ]; then
+        OLD_PID=$(cat "$PID_FILE" 2>/dev/null)
+        [ -n "$OLD_PID" ] && kill -TERM "$OLD_PID" 2>/dev/null
+        rm -f "$PID_FILE"
+    fi
     sleep 0.5
 
     log_msg "INFO" "Starting modem-web: busybox=$BUSYBOX port=${PORT} webroot=$WEB_ROOT conf=$CONF_FILE"
@@ -200,7 +206,6 @@ case "$ACTION" in
             fi
             rm -f "$PID_FILE"
         fi
-        pkill -f "busybox httpd.*${PORT}" 2>/dev/null
         log_msg "INFO" "modem-web stopped."
         ;;
 

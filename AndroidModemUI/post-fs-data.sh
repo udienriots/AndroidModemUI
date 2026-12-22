@@ -4,12 +4,13 @@
 ##########################################################################################
 
 MODDIR=${0%/*}
+umask 077
 [ -d "$MODDIR/system" ] || MODDIR="/data/adb/modules/android-modem-ui"
 
 mkdir -p /data/adb/modem-ui 2>/dev/null
-chmod 777 /data/adb/modem-ui 2>/dev/null
+chmod 700 /data/adb/modem-ui 2>/dev/null
 touch /data/adb/modem-ui/modem-web.log 2>/dev/null
-chmod 666 /data/adb/modem-ui/modem-web.log 2>/dev/null
+chmod 600 /data/adb/modem-ui/modem-web.log 2>/dev/null
 
 # Ensure all scripts and binaries have proper permissions
 chmod 755 "$MODDIR/system/bin/"* 2>/dev/null
@@ -24,4 +25,3 @@ fi
 
 # Disable tethering carrier provisioning check on Android 13/AOSP
 resetprop net.tethering.noprovisioning true 2>/dev/null
-

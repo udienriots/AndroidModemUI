@@ -4,10 +4,23 @@
 ##########################################################################################
 
 set -e
+set -u
 
 WORKSPACE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_DIR="$WORKSPACE_DIR/AndroidModemUI"
 OUTPUT_ZIP="$WORKSPACE_DIR/UniversalAndroidModemUI.zip"
+
+for source_file in \
+    "$MODULE_DIR/module.prop" \
+    "$MODULE_DIR/customize.sh" \
+    "$MODULE_DIR/service.sh" \
+    "$MODULE_DIR/post-fs-data.sh" \
+    "$MODULE_DIR/uninstall.sh" \
+    "$MODULE_DIR/system/bin/modemctl" \
+    "$MODULE_DIR/system/bin/modem-web" \
+    "$MODULE_DIR/web/cgi-bin/api"; do
+    [ -f "$source_file" ] || { echo "Error: missing package file: $source_file"; exit 1; }
+done
 
 echo "=========================================="
 echo " Packaging Universal Android ModemUI       "
@@ -28,6 +41,8 @@ chmod +x "$MODULE_DIR/system/bin/"* 2>/dev/null || true
 chmod +x "$MODULE_DIR/web/cgi-bin/"* 2>/dev/null || true
 chmod +x "$MODULE_DIR/scripts/"*.sh 2>/dev/null || true
 chmod +x "$MODULE_DIR/scripts/files/"*.sh 2>/dev/null || true
+chmod +x "$WORKSPACE_DIR/test_project.sh" 2>/dev/null || true
+chmod +x "$WORKSPACE_DIR/local_server.py" 2>/dev/null || true
 
 # Remove old zip if present
 rm -f "$OUTPUT_ZIP"
@@ -53,6 +68,7 @@ cd "$WORKSPACE_DIR"
 echo "-> Generating Checksums..."
 sha256sum "$OUTPUT_ZIP" > "$OUTPUT_ZIP.sha256"
 md5sum "$OUTPUT_ZIP" > "$OUTPUT_ZIP.md5"
+unzip -t "$OUTPUT_ZIP" >/dev/null
 
 echo "=========================================="
 echo " Universal Android ModemUI — Package Ready"

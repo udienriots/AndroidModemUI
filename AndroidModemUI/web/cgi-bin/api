@@ -6,16 +6,49 @@
 
 export PATH="/data/adb/magisk:/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/sbin:/bin:/usr/bin:$PATH"
 
+# Same-origin/session protection
+DATA_DIR=${MODEM_UI_DATA_DIR:-/data/adb/modem-ui}
+TOKEN_FILE="$DATA_DIR/api.token"
+mkdir -p "$DATA_DIR" 2>/dev/null
+chmod 700 "$DATA_DIR" 2>/dev/null
+
+if [ ! -s "$TOKEN_FILE" ]; then
+    umask 077
+    if command -v hexdump >/dev/null 2>&1; then
+        od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' > "$TOKEN_FILE"
+    else
+        dd if=/dev/urandom bs=32 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n' > "$TOKEN_FILE"
+    fi
+fi
+chmod 600 "$TOKEN_FILE" 2>/dev/null
+API_TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null)
+
+REQUEST_ORIGIN=${HTTP_ORIGIN:-}
+REQUEST_HOST=${HTTP_HOST:-}
+ORIGIN_HOST=""
+case "$REQUEST_ORIGIN" in
+    http://*) ORIGIN_HOST=${REQUEST_ORIGIN#http://}; ORIGIN_HOST=${ORIGIN_HOST%%/*} ;;
+    https://*) ORIGIN_HOST=${REQUEST_ORIGIN#https://}; ORIGIN_HOST=${ORIGIN_HOST%%/*} ;;
+esac
+if [ -n "$REQUEST_ORIGIN" ] && [ "$ORIGIN_HOST" != "$REQUEST_HOST" ]; then
+    printf "Status: 403 Forbidden\r\n"
+    printf "Content-Type: application/json; charset=utf-8\r\n"
+    printf "Cache-Control: no-store\r\n"
+    printf "\r\n"
+    printf '{"success": false, "error": "Cross-origin request rejected."}'
+    exit 403
+fi
+
+SESSION_TOKEN=${HTTP_X_MODEM_CSRF:-}
+COOKIE_TOKEN=$(echo "${HTTP_COOKIE:-}" | tr ';' '\n' | sed -n 's/^ *modem_session=\([^ ]*\).*$/\1/p')
+
 # Output CORS and Security Headers
 printf "Content-Type: application/json; charset=utf-8\r\n"
-printf "Access-Control-Allow-Origin: *\r\n"
-printf "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
-printf "Access-Control-Allow-Headers: Content-Type\r\n"
+printf "X-Content-Type-Options: nosniff\r\n"
+printf "X-Frame-Options: SAMEORIGIN\r\n"
 printf "Cache-Control: no-cache, no-store, must-revalidate\r\n"
-printf "\r\n"
-
-# Handle OPTIONS preflight
 if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+    printf "\r\n"
     printf '{"status": "ok"}'
     exit 0
 fi
@@ -39,6 +72,29 @@ FULL_PATH_INFO="$PATH_INFO"
 ENDPOINT=$(echo "$FULL_PATH_INFO" | sed 's|^/||; s|/.*$||')
 [ -z "$ENDPOINT" ] && ENDPOINT=$(echo "$QUERY_STRING" | grep -oE "endpoint=[a-zA-Z0-9_-]+" | cut -d= -f2)
 [ -z "$ENDPOINT" ] && ENDPOINT="status"
+
+if [ "$ENDPOINT" = "session" ]; then
+    TOKEN_VALUE="$API_TOKEN"
+    printf "Content-Type: application/json; charset=utf-8\r\n"
+    printf "Cache-Control: no-store\r\n"
+    printf "X-Content-Type-Options: nosniff\r\n"
+    printf "X-Frame-Options: SAMEORIGIN\r\n"
+    printf "Set-Cookie: modem_session=%s; Path=/; HttpOnly; SameSite=Strict\r\n" "$API_TOKEN"
+    printf "\r\n"
+    printf '{"success":true,"csrfToken":"%s"}' "$TOKEN_VALUE"
+    exit 0
+fi
+
+case "$REQUEST_METHOD" in
+    POST|PUT|PATCH|DELETE)
+        if [ -z "$API_TOKEN" ] || [ "$SESSION_TOKEN" != "$API_TOKEN" ] || [ "$COOKIE_TOKEN" != "$API_TOKEN" ]; then
+                printf "Status: 401 Unauthorized\r\n"
+                printf "\r\n"
+            printf '{"success": false, "error": "Unauthorized. Establish a session first."}'
+            exit 401
+        fi
+        ;;
+esac
 
 # Read POST body if present
 POST_DATA=""

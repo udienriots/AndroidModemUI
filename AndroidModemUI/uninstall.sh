@@ -18,10 +18,19 @@ if [ -f "$PID_FILE" ]; then
     rm -f "$PID_FILE"
 fi
 
-# Kill any leftover httpd, udhcpd, or nc bound to modem UI
-pkill -f "modem-web" 2>/dev/null
-pkill -f "busybox httpd.*modem-ui" 2>/dev/null
-pkill -f "udhcpd.*udhcpd.conf" 2>/dev/null
+# Kill only processes recorded or started by this module
+if [ -f "$PID_FILE" ]; then
+    PID=$(cat "$PID_FILE" 2>/dev/null)
+    [ -n "$PID" ] && kill -TERM "$PID" 2>/dev/null
+fi
+if [ -f "/data/adb/modem-ui/autohotspot.pid" ]; then
+    PID=$(cat "/data/adb/modem-ui/autohotspot.pid" 2>/dev/null)
+    [ -n "$PID" ] && kill -TERM "$PID" 2>/dev/null
+fi
+if [ -f "/data/adb/modem-ui/udhcpd.pid" ]; then
+    PID=$(cat "/data/adb/modem-ui/udhcpd.pid" 2>/dev/null)
+    [ -n "$PID" ] && kill -TERM "$PID" 2>/dev/null
+fi
 
 # Restore auto-boot patched boot image if it was installed
 if [ -f "$BACKUP_DIR/backup_boot.img" ]; then

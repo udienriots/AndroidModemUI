@@ -1,12 +1,13 @@
 #!/system/bin/sh
 ##########################################################################################
 # Universal Android Modem UI - Magisk Module Installer
-# Works on any Android device (Android 10+, Magisk rooted)
+# Android 10+ (API 29+), including Android 17 (API 37); Magisk 20.4+
 ##########################################################################################
 
 ui_print "==========================================="
-ui_print "    Universal Android Modem UI  v1.0     "
-ui_print "  Works on any Magisk-rooted Android      "
+umask 077
+ui_print "    Universal Android Modem UI  v2.5.1   "
+ui_print " Android 10+ | Magisk 20.4+               "
 ui_print "     with SMS, Hotspot, USB Tether        "
 ui_print "==========================================="
 
@@ -19,9 +20,9 @@ BACKUP_DIR="$DATA_DIR/autoboot-backup"
 
 ui_print "- Creating data directory: $DATA_DIR"
 mkdir -p "$DATA_DIR" 2>/dev/null
-chmod 777 "$DATA_DIR" 2>/dev/null
+chmod 700 "$DATA_DIR" 2>/dev/null
 touch "$LOG_FILE" 2>/dev/null
-chmod 666 "$LOG_FILE" 2>/dev/null
+chmod 600 "$LOG_FILE" 2>/dev/null
 
 # Auto-detect device model for SSID
 MODEL=$(getprop ro.product.model 2>/dev/null | sed 's/[^a-zA-Z0-9 _-]//g; s/  */ /g; s/ /-/g' | cut -c1-24)
@@ -31,6 +32,17 @@ DEFAULT_SSID="${MODEL}-Modem"
 ui_print "- Detected device: $(getprop ro.product.model 2>/dev/null)"
 ui_print "- Default hotspot SSID: $DEFAULT_SSID"
 ui_print "- Android version: $(getprop ro.build.version.release)"
+API_LEVEL=$(getprop ro.build.version.sdk 2>/dev/null)
+if [ -n "$API_LEVEL" ]; then
+    ui_print "- Android API level: $API_LEVEL"
+    if [ "$API_LEVEL" -lt 29 ]; then
+        ui_print "! Android 10 (API 29) or newer is required."
+        abort
+    fi
+    if [ "$API_LEVEL" -ge 37 ]; then
+        ui_print "- Android 17/API 37 detected; boot-image auto-boot patch is opt-in."
+    fi
+fi
 ui_print "- CPU: $(getprop ro.product.cpu.abi)"
 
 # Initialize default configuration
@@ -46,12 +58,12 @@ else
 fi
 # Ensure new config keys exist
 grep -q "ADB_TCP_ENABLED=" "$CONFIG_FILE" || echo "ADB_TCP_ENABLED=0" >> "$CONFIG_FILE"
-chmod 666 "$CONFIG_FILE" 2>/dev/null
+chmod 600 "$CONFIG_FILE" 2>/dev/null
 
 # Copy httpd.conf to data dir (for reference; modem-web prefers module bundled copy)
 cp -f "$MODPATH/config/httpd.conf" "$DATA_DIR/httpd.conf" 2>/dev/null
 
-# Android tethering compatibility flags (works on Android 10-14)
+# Android tethering compatibility flags (Android 10+; ROM support may vary)
 settings put global tether_offload_disabled 1 2>/dev/null
 settings put global tether_dun_required 0 2>/dev/null
 echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
@@ -232,6 +244,11 @@ install_autoboot() {
 # If boot partition cannot be patched, core module continues installation.
 if [ -f "$DATA_DIR/skip_autoboot" ] || [ -f "/data/local/tmp/skip_autoboot" ] || [ -f "/sdcard/no_autoboot" ]; then
     ui_print "- Flag skip_autoboot terdeteksi: Melewati patching boot image."
+elif [ -n "$API_LEVEL" ] && [ "$API_LEVEL" -ge 37 ] && \
+     [ ! -f "$DATA_DIR/enable_autoboot_patch" ]; then
+    ui_print "! Android 17: boot-image patch not run by default."
+    ui_print "! Validate device-specific boot/init_boot behavior before enabling."
+    ui_print "! To opt in, create $DATA_DIR/enable_autoboot_patch and reinstall."
 else
     install_autoboot
 fi

@@ -2,13 +2,27 @@
 
 Transform **any Android device** (Magisk / KernelSU / APatch rooted) into a dedicated, high-performance standalone 4G LTE modem and Wi-Fi/USB router with an offline, modern web management dashboard.
 
-![Version](https://img.shields.io/badge/version-1.0-blue)
+![Version](https://img.shields.io/badge/version-2.5.1-blue)
 ![Target](https://img.shields.io/badge/target-Universal%20Android-orange)
 ![OS](https://img.shields.io/badge/android-Android%2010%2B-green)
 ![Root](https://img.shields.io/badge/root-Magisk%20%7C%20KernelSU%20%7C%20APatch-purple)
 ![License](https://img.shields.io/badge/license-GPLv3%20%2F%20MIT-lightgrey)
 
 ---
+
+## Compatibility
+
+The module supports Android 10+ (API 29+) and retains a minimum Magisk requirement
+of 20.4 (`minMagisk=20400`). Magisk v31.1 and Android 17 (API 37) are supported
+for the shell-based module functionality; this repository does not use Zygisk.
+Device-specific modem, tethering, and SMS behavior still depends on the ROM and
+vendor implementation and should be tested on the target device.
+
+On Android 17/API 37, the optional auto-boot-on-charge feature does not patch
+`boot` or `init_boot` during installation by default. To explicitly opt in after
+backing up the original image, create
+`/data/adb/modem-ui/enable_autoboot_patch` before reinstalling. The boot patch is
+device-specific and is not claimed as validated on every Android 17 device.
 
 ## Key Highlights
 
@@ -30,7 +44,7 @@ Transform **any Android device** (Magisk / KernelSU / APatch rooted) into a dedi
 
 ```text
 AndroidModemUI/
-├── module.prop                  # Magisk module definition (v1.0)
+├── module.prop                  # Magisk module definition (v2.5.1)
 ├── customize.sh                 # TWRP / Magisk app installer & standalone boot hook setup
 ├── service.sh                   # Late-start boot service & watchdog daemon
 ├── post-fs-data.sh              # Pre-boot initialization & tether provisioning setup

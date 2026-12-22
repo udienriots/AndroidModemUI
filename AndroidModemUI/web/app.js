@@ -8,6 +8,8 @@
 
   // API Gateway URL detection (Supports both direct /api and CGI /cgi-bin/api)
   let API_BASE = '/cgi-bin/api';
+  let csrfToken = '';
+  let sessionReady = false;
   let pollIntervalMs = 2000;
   let pollTimer = null;
   let isRequestPending = false;
@@ -130,12 +132,28 @@
      API Gateway Layer
      ========================================================================== */
 
+  async function ensureSession() {
+    if (sessionReady) return;
+    const response = await fetch(`${API_BASE}/session`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    });
+    if (!response.ok) throw new Error(`Session setup failed (${response.status})`);
+    const data = await response.json();
+    if (!data.success || !data.csrfToken) throw new Error('Session setup returned no token');
+    csrfToken = data.csrfToken;
+    sessionReady = true;
+  }
+
   async function apiRequest(endpoint, method = 'GET', body = null) {
+    await ensureSession();
     const url = `${API_BASE}/${endpoint}`;
     const options = {
       method: method,
       headers: {
-        'Accept': 'application/json'
+        'Accept': 'application/json',
+        'X-Modem-CSRF': csrfToken
       }
     };
 
@@ -1000,7 +1018,8 @@
   function deleteSMS(id) {
     fetch(API_BASE + '/sms-delete', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Modem-CSRF': csrfToken },
       body: JSON.stringify({ id: String(id) })
     })
     .then(r => r.json())
@@ -1194,7 +1213,8 @@
       promises.push(
         fetch(API_BASE + '/set-config', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-Modem-CSRF': csrfToken },
           body: JSON.stringify({ field: f.field, value: value })
         }).then(r => r.json())
       );
@@ -1278,7 +1298,8 @@
 
         fetch(API_BASE + '/adb-tcp', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-Modem-CSRF': csrfToken },
           body: JSON.stringify({ state: state })
         })
         .then(r => r.json())
@@ -1321,7 +1342,8 @@
 
         fetch(API_BASE + '/autoboot', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-Modem-CSRF': csrfToken },
           body: JSON.stringify({ state: state })
         })
         .then(r => r.json())
