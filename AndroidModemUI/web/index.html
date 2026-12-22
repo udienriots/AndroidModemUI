@@ -359,8 +359,8 @@
 
           <div class="quick-system-meta">
             <span>Uptime: <strong id="dash-uptime">--</strong></span>
-            <span>OS: <strong>Android 13</strong></span>
-            <span>Device: <strong>Android</strong></span>
+            <span>OS: <strong id="dash-os-version">Android</strong></span>
+            <span>Device: <strong id="dash-device-model">Android</strong></span>
           </div>
         </div>
 
@@ -687,7 +687,7 @@
                 <strong>Web UI Server Port</strong>
                 <p>Active web server listening port.</p>
               </div>
-              <span class="code-badge">Port 8080 (HTTP)</span>
+              <span class="code-badge" id="sys-web-port">Port 8080 (HTTP)</span>
             </div>
 
             <div class="maintenance-item">
@@ -695,7 +695,7 @@
                 <strong>Polling Interval</strong>
                 <p>Telemetry refresh frequency.</p>
               </div>
-              <span class="code-badge">2000 ms</span>
+              <span class="code-badge" id="sys-poll-interval">2000 ms</span>
             </div>
           </div>
         </div>

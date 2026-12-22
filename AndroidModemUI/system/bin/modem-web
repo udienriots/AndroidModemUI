@@ -32,6 +32,7 @@ fi
 DATA_DIR="/data/adb/modem-ui"
 CONFIG_FILE="$DATA_DIR/modem.conf"
 PID_FILE="$DATA_DIR/modem-web.pid"
+STOP_FILE="$DATA_DIR/modem-web.stopped"
 LOG_FILE="$DATA_DIR/modem-web.log"
 
 mkdir -p "$DATA_DIR" 2>/dev/null
@@ -60,16 +61,23 @@ LOG_LEVEL=INFO
 CONF_SOURCE="$CONFIG_FILE"
 [ -f "$CONF_SOURCE" ] || CONF_SOURCE="$MODDIR/config/modem.conf"
 if [ -f "$CONF_SOURCE" ]; then
-    PORT=$(sed -n 's/^PORT=//p' "$CONF_SOURCE" | tail -n 1)
-    BIND_ADDRESS=$(sed -n 's/^BIND_ADDRESS=//p' "$CONF_SOURCE" | tail -n 1)
-    POLL_INTERVAL=$(sed -n 's/^POLL_INTERVAL=//p' "$CONF_SOURCE" | tail -n 1)
-    LOG_LEVEL=$(sed -n 's/^LOG_LEVEL=//p' "$CONF_SOURCE" | tail -n 1)
+    PORT=$(sed -n 's/^PORT=//p' "$CONF_SOURCE" | tail -n 1 | tr -d ' \r')
+    BIND_ADDRESS=$(sed -n 's/^BIND_ADDRESS=//p' "$CONF_SOURCE" | tail -n 1 | tr -d ' \r')
+    POLL_INTERVAL=$(sed -n 's/^POLL_INTERVAL=//p' "$CONF_SOURCE" | tail -n 1 | tr -d ' \r')
+    LOG_LEVEL=$(sed -n 's/^LOG_LEVEL=//p' "$CONF_SOURCE" | tail -n 1 | tr -d ' \r')
 fi
+case "$PORT" in
+    ''|*[!0-9]*) PORT=8080 ;;
+esac
+[ -z "$BIND_ADDRESS" ] && BIND_ADDRESS=0.0.0.0
+[ -z "$POLL_INTERVAL" ] && POLL_INTERVAL=2000
+[ -z "$LOG_LEVEL" ] && LOG_LEVEL=INFO
 
 ##########################################################################################
 # 2. Locate BusyBox binary
 ##########################################################################################
 BUSYBOX=""
+BUSYBOX_FALLBACK=""
 for bb in \
     /data/adb/magisk/busybox \
     /data/adb/ksu/bin/busybox \
@@ -86,11 +94,10 @@ for bb in \
             BUSYBOX="$bb"
             break
         fi
-        # Accept anyway if help check inconclusive
-        BUSYBOX="$bb"
-        break
+        [ -z "$BUSYBOX_FALLBACK" ] && BUSYBOX_FALLBACK="$bb"
     fi
 done
+[ -z "$BUSYBOX" ] && BUSYBOX="$BUSYBOX_FALLBACK"
 
 if [ -z "$BUSYBOX" ]; then
     log_msg "ERROR" "BusyBox binary not found. Cannot start web server."
@@ -144,7 +151,8 @@ ACTION="${1:-status}"
 # ACTION HANDLERS
 ##########################################################################################
 do_start() {
-    # Kill any stale instance first
+    rm -f "$STOP_FILE" 2>/dev/null
+    # Check if already running
     if [ -f "$PID_FILE" ]; then
         OLD_PID=$(cat "$PID_FILE" 2>/dev/null)
         if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
@@ -153,17 +161,12 @@ do_start() {
         fi
         rm -f "$PID_FILE"
     fi
-    # Kill any orphaned httpd on our port
-    if [ -f "$PID_FILE" ]; then
-        OLD_PID=$(cat "$PID_FILE" 2>/dev/null)
-        [ -n "$OLD_PID" ] && kill -TERM "$OLD_PID" 2>/dev/null
-        rm -f "$PID_FILE"
-    fi
     sleep 0.5
 
     log_msg "INFO" "Starting modem-web: busybox=$BUSYBOX port=${PORT} webroot=$WEB_ROOT conf=$CONF_FILE"
 
-    # Open firewall for our port
+    # Open firewall for our port (deduplicate rule first)
+    iptables -D INPUT -p tcp --dport "${PORT}" -j ACCEPT 2>/dev/null || true
     iptables -I INPUT 1 -p tcp --dport "${PORT}" -j ACCEPT 2>/dev/null || true
 
     # Launch httpd in foreground mode, backgrounded via nohup
@@ -197,6 +200,7 @@ case "$ACTION" in
 
     stop)
         log_msg "INFO" "Stopping modem-web..."
+        touch "$STOP_FILE" 2>/dev/null
         if [ -f "$PID_FILE" ]; then
             PID=$(cat "$PID_FILE" 2>/dev/null)
             if [ -n "$PID" ]; then

@@ -127,7 +127,6 @@ if [ "$ADB_TCP_ENABLED" = "1" ]; then
     stop adbd 2>/dev/null
     start adbd 2>/dev/null
     setprop ctl.restart adbd 2>/dev/null
-    killall -9 adbd 2>/dev/null
     log_msg "ADB TCP enabled on port 5555."
 fi
 
@@ -183,7 +182,10 @@ log_msg "Entering watchdog loop..."
     while true; do
         sleep 20
 
-        # Watchdog: restart modem-web if it died
+        # Watchdog: restart modem-web if it died (unless manually stopped)
+        if [ -f "$DATA_DIR/modem-web.stopped" ]; then
+            continue
+        fi
         if [ -f "$PID_FILE" ]; then
             WD_PID=$(cat "$PID_FILE" 2>/dev/null)
             if [ -n "$WD_PID" ] && ! kill -0 "$WD_PID" 2>/dev/null; then
@@ -196,13 +198,10 @@ log_msg "Entering watchdog loop..."
             "$MODDIR/system/bin/modem-web" start
         fi
 
-        # Watchdog: re-apply gateway alias when hotspot is active
-        if ip -4 addr show 2>/dev/null | grep -qE "inet 192\.168\.(4[0-9]|5[0-9]|[0-9]+)\."; then
-            # Hotspot interface has an IP but may not have the alias
-            AP_IFACE=$(ip -o -4 addr show 2>/dev/null | grep -E "inet 192\.168\." | awk '{print $2}' | head -n 1)
-            if [ -n "$AP_IFACE" ] && ! ip -4 addr show dev "$AP_IFACE" 2>/dev/null | grep -q "192\.168\.43\.1"; then
-                ip addr add 192.168.43.1/24 broadcast 192.168.43.255 dev "$AP_IFACE" 2>/dev/null
-            fi
+        # Watchdog: re-apply gateway alias only on hotspot AP interfaces
+        AP_IFACE=$(ip -o -4 addr show 2>/dev/null | grep -E "inet 192\.168\.(43|50)\." | awk '{print $2}' | grep -E "^(wlan|ap|softap)[0-9]+" | head -n 1)
+        if [ -n "$AP_IFACE" ] && ! ip -4 addr show dev "$AP_IFACE" 2>/dev/null | grep -qE "inet 192\.168\.43\.1/"; then
+            ip addr add 192.168.43.1/24 broadcast 192.168.43.255 dev "$AP_IFACE" 2>/dev/null
         fi
     done
 ) &

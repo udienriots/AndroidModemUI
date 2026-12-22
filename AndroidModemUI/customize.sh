@@ -130,9 +130,9 @@ install_autoboot() {
 
     local candidate_names=""
     if [ -n "$slot" ]; then
-        candidate_names="init_boot$slot boot$slot init_boot_a boot_a init_boot boot"
+        candidate_names="init_boot$slot boot$slot"
     else
-        candidate_names="init_boot boot boot_a"
+        candidate_names="init_boot boot"
     fi
 
     for name in $candidate_names; do
@@ -190,13 +190,20 @@ install_autoboot() {
             if [ -n "$slot" ] && [ -b "$dir/init_boot$slot" ]; then init_boot_target="$dir/init_boot$slot"; break; fi
             if [ -b "$dir/init_boot" ]; then init_boot_target="$dir/init_boot"; break; fi
         done
-        if [ -n "$init_boot_target" ] && [ "$init_boot_target" != "$target_image" ]; then
-            target_image=$(readlink -f "$init_boot_target" 2>/dev/null || echo "$init_boot_target")
-            ui_print "- Retrying with init_boot: $target_image"
-            cat "$target_image" > "$BACKUP_DIR/backup_boot.img" 2>/dev/null
-            echo "$target_image" > "$BACKUP_DIR/target_partition" 2>/dev/null
-            patch_output=$(sh ./boot_patch.sh "$target_image" 2>&1)
-            patch_code=$?
+        if [ -n "$init_boot_target" ]; then
+            local init_boot_real
+            init_boot_real=$(readlink -f "$init_boot_target" 2>/dev/null || echo "$init_boot_target")
+            if [ "$init_boot_real" != "$target_image" ]; then
+                target_image="$init_boot_real"
+                ui_print "- Retrying with init_boot: $target_image"
+                if ! cat "$target_image" > "$BACKUP_DIR/backup_boot.img" 2>/dev/null; then
+                    ui_print "! Failed to back up init_boot. Aborting patch for safety."
+                    return 0
+                fi
+                echo "$target_image" > "$BACKUP_DIR/target_partition" 2>/dev/null
+                patch_output=$(sh ./boot_patch.sh "$target_image" 2>&1)
+                patch_code=$?
+            fi
         fi
     fi
 
@@ -209,9 +216,20 @@ install_autoboot() {
     fi
 
     # 6. Flash the new patched boot image
+    local new_size backup_size
+    new_size=$(wc -c < "$SCRIPTSDIR/new-boot.img" 2>/dev/null | tr -d ' ')
+    backup_size=$(wc -c < "$BACKUP_DIR/backup_boot.img" 2>/dev/null | tr -d ' ')
+    if [ -z "$new_size" ] || [ "$new_size" -eq 0 ] 2>/dev/null || \
+       { [ -n "$backup_size" ] && [ "$backup_size" -gt 0 ] && [ "$new_size" -gt "$backup_size" ]; }; then
+        ui_print "! Flash aborted: invalid patched image size (${new_size:-0} vs backup ${backup_size:-0})."
+        $magiskboot_bin cleanup 2>/dev/null
+        rm -f "$SCRIPTSDIR/new-boot.img" 2>/dev/null
+        return 0
+    fi
     ui_print "- Flashing patched boot image..."
     blockdev --setrw "$target_image" 2>/dev/null
     if cat "$SCRIPTSDIR/new-boot.img" > "$target_image" 2>/dev/null; then
+        sync
         $magiskboot_bin cleanup 2>/dev/null
         rm -f "$SCRIPTSDIR/new-boot.img" 2>/dev/null
 

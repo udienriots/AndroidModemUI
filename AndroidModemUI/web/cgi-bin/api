@@ -1,27 +1,51 @@
 #!/bin/sh
 ##########################################################################################
-# Universal Android Modem Web UI - CGI REST API Gateway  v1.7
+# Universal Android Modem Web UI - CGI REST API Gateway  v1.8
 # Invoked by BusyBox httpd for all /cgi-bin/api/* endpoints
 ##########################################################################################
 
 export PATH="/data/adb/magisk:/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/sbin:/bin:/usr/bin:$PATH"
 
-# Same-origin/session protection
 DATA_DIR=${MODEM_UI_DATA_DIR:-/data/adb/modem-ui}
 TOKEN_FILE="$DATA_DIR/api.token"
 mkdir -p "$DATA_DIR" 2>/dev/null
 chmod 700 "$DATA_DIR" 2>/dev/null
 
+# Atomically create session CSRF token if missing
 if [ ! -s "$TOKEN_FILE" ]; then
     umask 077
-    if command -v hexdump >/dev/null 2>&1; then
-        od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' > "$TOKEN_FILE"
+    TMP_TOKEN="${TOKEN_FILE}.tmp.$$"
+    if command -v od >/dev/null 2>&1; then
+        od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' > "$TMP_TOKEN"
+    elif command -v hexdump >/dev/null 2>&1; then
+        hexdump -vn32 -e '1/1 "%02x"' /dev/urandom 2>/dev/null > "$TMP_TOKEN"
     else
-        dd if=/dev/urandom bs=32 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n' > "$TOKEN_FILE"
+        dd if=/dev/urandom bs=32 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n' > "$TMP_TOKEN"
+    fi
+    if [ -s "$TMP_TOKEN" ] && [ ! -s "$TOKEN_FILE" ]; then
+        mv -f "$TMP_TOKEN" "$TOKEN_FILE" 2>/dev/null
+    else
+        rm -f "$TMP_TOKEN" 2>/dev/null
     fi
 fi
 chmod 600 "$TOKEN_FILE" 2>/dev/null
 API_TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null)
+
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/ /g' | tr -d '\000-\010\013-\037\r'
+}
+
+send_headers() {
+    local status_line="$1"
+    local extra_header="$2"
+    [ -n "$status_line" ] && printf "Status: %s\r\n" "$status_line"
+    printf "Content-Type: application/json; charset=utf-8\r\n"
+    printf "X-Content-Type-Options: nosniff\r\n"
+    printf "X-Frame-Options: SAMEORIGIN\r\n"
+    printf "Cache-Control: no-cache, no-store, must-revalidate\r\n"
+    [ -n "$extra_header" ] && printf "%s\r\n" "$extra_header"
+    printf "\r\n"
+}
 
 REQUEST_ORIGIN=${HTTP_ORIGIN:-}
 REQUEST_HOST=${HTTP_HOST:-}
@@ -31,24 +55,16 @@ case "$REQUEST_ORIGIN" in
     https://*) ORIGIN_HOST=${REQUEST_ORIGIN#https://}; ORIGIN_HOST=${ORIGIN_HOST%%/*} ;;
 esac
 if [ -n "$REQUEST_ORIGIN" ] && [ "$ORIGIN_HOST" != "$REQUEST_HOST" ]; then
-    printf "Status: 403 Forbidden\r\n"
-    printf "Content-Type: application/json; charset=utf-8\r\n"
-    printf "Cache-Control: no-store\r\n"
-    printf "\r\n"
+    send_headers "403 Forbidden" ""
     printf '{"success": false, "error": "Cross-origin request rejected."}'
-    exit 403
+    exit 0
 fi
 
 SESSION_TOKEN=${HTTP_X_MODEM_CSRF:-}
-COOKIE_TOKEN=$(echo "${HTTP_COOKIE:-}" | tr ';' '\n' | sed -n 's/^ *modem_session=\([^ ]*\).*$/\1/p')
+COOKIE_TOKEN=$(printf '%s' "${HTTP_COOKIE:-}" | tr ';' '\n' | sed -n 's/^ *modem_session=\([^ ;]*\).*$/\1/p' | head -n 1)
 
-# Output CORS and Security Headers
-printf "Content-Type: application/json; charset=utf-8\r\n"
-printf "X-Content-Type-Options: nosniff\r\n"
-printf "X-Frame-Options: SAMEORIGIN\r\n"
-printf "Cache-Control: no-cache, no-store, must-revalidate\r\n"
 if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
-    printf "\r\n"
+    send_headers "" ""
     printf '{"status": "ok"}'
     exit 0
 fi
@@ -67,58 +83,114 @@ if ! command -v modemctl > /dev/null 2>&1; then
 fi
 
 # Determine Endpoint from PATH_INFO or QUERY_STRING
-# e.g., /status -> status | /sms/inbox -> sms with box=inbox
-FULL_PATH_INFO="$PATH_INFO"
-ENDPOINT=$(echo "$FULL_PATH_INFO" | sed 's|^/||; s|/.*$||')
-[ -z "$ENDPOINT" ] && ENDPOINT=$(echo "$QUERY_STRING" | grep -oE "endpoint=[a-zA-Z0-9_-]+" | cut -d= -f2)
+FULL_PATH_INFO="${PATH_INFO:-}"
+ENDPOINT=$(printf '%s' "$FULL_PATH_INFO" | sed 's|^/||; s|/.*$||')
+[ -z "$ENDPOINT" ] && ENDPOINT=$(printf '%s' "${QUERY_STRING:-}" | grep -oE "endpoint=[a-zA-Z0-9_-]+" | head -n 1 | cut -d= -f2)
 [ -z "$ENDPOINT" ] && ENDPOINT="status"
 
 if [ "$ENDPOINT" = "session" ]; then
-    TOKEN_VALUE="$API_TOKEN"
-    printf "Content-Type: application/json; charset=utf-8\r\n"
-    printf "Cache-Control: no-store\r\n"
-    printf "X-Content-Type-Options: nosniff\r\n"
-    printf "X-Frame-Options: SAMEORIGIN\r\n"
-    printf "Set-Cookie: modem_session=%s; Path=/; HttpOnly; SameSite=Strict\r\n" "$API_TOKEN"
-    printf "\r\n"
-    printf '{"success":true,"csrfToken":"%s"}' "$TOKEN_VALUE"
+    send_headers "" "Set-Cookie: modem_session=${API_TOKEN}; Path=/; HttpOnly; SameSite=Strict"
+    printf '{"success":true,"csrfToken":"%s"}' "$API_TOKEN"
     exit 0
 fi
 
+# Require CSRF token + session cookie for all mutating methods and mutating endpoints
+require_auth() {
+    if [ -z "$API_TOKEN" ] || [ "$SESSION_TOKEN" != "$API_TOKEN" ] || [ "$COOKIE_TOKEN" != "$API_TOKEN" ]; then
+        send_headers "401 Unauthorized" ""
+        printf '{"success": false, "error": "Unauthorized. Establish a session first."}'
+        exit 0
+    fi
+}
+
 case "$REQUEST_METHOD" in
     POST|PUT|PATCH|DELETE)
-        if [ -z "$API_TOKEN" ] || [ "$SESSION_TOKEN" != "$API_TOKEN" ] || [ "$COOKIE_TOKEN" != "$API_TOKEN" ]; then
-                printf "Status: 401 Unauthorized\r\n"
-                printf "\r\n"
-            printf '{"success": false, "error": "Unauthorized. Establish a session first."}'
-            exit 401
-        fi
+        require_auth
         ;;
 esac
 
-# Read POST body if present
+# Validate and cap POST body read (max 64 KB)
 POST_DATA=""
-if [ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LENGTH" -gt 0 ]; then
-    POST_DATA=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+MAX_BODY=65536
+if [ "$REQUEST_METHOD" = "POST" ] || [ "$REQUEST_METHOD" = "PUT" ] || [ "$REQUEST_METHOD" = "PATCH" ] || [ "$REQUEST_METHOD" = "DELETE" ]; then
+    case "${CONTENT_LENGTH:-0}" in
+        ''|*[!0-9]*) CLEN=0 ;;
+        *) CLEN="$CONTENT_LENGTH" ;;
+    esac
+    if [ "$CLEN" -gt "$MAX_BODY" ]; then
+        send_headers "413 Payload Too Large" ""
+        printf '{"success": false, "error": "Request body too large."}'
+        exit 0
+    fi
+    if [ "$CLEN" -gt 0 ]; then
+        POST_DATA=$(dd bs=1 count="$CLEN" 2>/dev/null)
+    fi
 fi
 
-# Helper: parse state from POST JSON
+# Helper: parse state from POST JSON/form
 parse_state() {
     local d="$1"
     local val
-    val=$(echo "$d" | grep -oE '"state"[[:space:]]*:[[:space:]]*"[^"]+"' | cut -d'"' -f4)
-    [ -z "$val" ] && val=$(echo "$d" | grep -oE '"state"[[:space:]]*:[[:space:]]*(true|false|1|0)' | tr -d ' "[:space:]' | cut -d: -f2)
-    [ -z "$val" ] && val=$(echo "$d" | grep -oE '(state|action)=(on|off|enable|disable|1|0|true|false)' | cut -d= -f2)
-    echo "$val"
+    val=$(printf '%s' "$d" | grep -oE '"state"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | cut -d'"' -f4)
+    [ -z "$val" ] && val=$(printf '%s' "$d" | grep -oE '"state"[[:space:]]*:[[:space:]]*(true|false|1|0)' | head -n 1 | tr -d ' "[:space:]' | cut -d: -f2)
+    [ -z "$val" ] && val=$(printf '%s' "$d" | grep -oE '(state|action)=(on|off|enable|disable|1|0|true|false)' | head -n 1 | cut -d= -f2)
+    printf '%s' "$val"
 }
 
-# Whitelist validation
+# Helper: extract JSON string or scalar value for a given key
+extract_json_field() {
+    local json="$1"
+    local key="$2"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+    val = data.get(sys.argv[2], "")
+    if isinstance(val, bool):
+        print("1" if val else "0", end="")
+    elif val is None:
+        print("", end="")
+    else:
+        print(str(val), end="")
+except Exception:
+    print("", end="")
+' "$json" "$key"
+        return 0
+    fi
+    # POSIX fallback for BusyBox environments without python3
+    local str_val
+    str_val=$(printf '%s' "$json" | sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*"\(\([^"\\]\|\\.\)*\)".*/\1/p' | head -n 1)
+    if [ -n "$str_val" ]; then
+        printf '%s' "$str_val" | sed 's/\\"/"/g; s/\\\\/\\/g'
+        return 0
+    fi
+    printf '%s' "$json" | sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*\([0-9a-zA-Z._-]*\).*/\1/p' | head -n 1
+}
+
+# Send standard response headers for handled endpoints
+send_ok_or_action() {
+    send_headers "" ""
+}
+
 case "$ENDPOINT" in
-    status|network|interfaces|clients|system|capabilities|logs|setup-gateway|teardown-gateway)
+    status|network|interfaces|clients|system|capabilities|logs)
+        send_ok_or_action
+        "$MODEMCTL" "$ENDPOINT"
+        ;;
+
+    setup-gateway|teardown-gateway)
+        if [ "$REQUEST_METHOD" != "POST" ]; then
+            send_headers "405 Method Not Allowed" ""
+            printf '{"success": false, "error": "%s requires POST method."}' "$(json_escape "$ENDPOINT")"
+            exit 0
+        fi
+        send_ok_or_action
         "$MODEMCTL" "$ENDPOINT"
         ;;
 
     mobile-data)
+        send_ok_or_action
         if [ "$REQUEST_METHOD" = "POST" ]; then
             ACTION=$(parse_state "$POST_DATA")
             "$MODEMCTL" mobile-data "${ACTION:-status}"
@@ -128,6 +200,7 @@ case "$ENDPOINT" in
         ;;
 
     hotspot)
+        send_ok_or_action
         if [ "$REQUEST_METHOD" = "POST" ]; then
             ACTION=$(parse_state "$POST_DATA")
             "$MODEMCTL" hotspot "${ACTION:-status}"
@@ -137,6 +210,7 @@ case "$ENDPOINT" in
         ;;
 
     usb-tether)
+        send_ok_or_action
         if [ "$REQUEST_METHOD" = "POST" ]; then
             ACTION=$(parse_state "$POST_DATA")
             "$MODEMCTL" usb-tether "${ACTION:-status}"
@@ -146,6 +220,7 @@ case "$ENDPOINT" in
         ;;
 
     airplane)
+        send_ok_or_action
         if [ "$REQUEST_METHOD" = "POST" ]; then
             ACTION=$(parse_state "$POST_DATA")
             "$MODEMCTL" airplane "${ACTION:-status}"
@@ -156,54 +231,73 @@ case "$ENDPOINT" in
 
     reboot)
         if [ "$REQUEST_METHOD" = "POST" ]; then
+            send_ok_or_action
             "$MODEMCTL" reboot
         else
+            send_headers "405 Method Not Allowed" ""
             printf '{"success": false, "error": "Reboot must be requested via POST."}'
         fi
         ;;
 
     sms)
-        # GET /cgi-bin/api/sms         -> inbox
-        # GET /cgi-bin/api/sms/inbox   -> inbox
-        # GET /cgi-bin/api/sms/sent    -> sent
-        # GET /cgi-bin/api/sms/all     -> all messages
-        # GET /cgi-bin/api/sms?box=sent
-        BOX=$(echo "$FULL_PATH_INFO" | sed 's|^/sms/?||; s|/.*$||')
-        [ -z "$BOX" ] && BOX=$(echo "$QUERY_STRING" | grep -oE 'box=[a-z]+' | cut -d= -f2)
+        send_ok_or_action
+        BOX=$(printf '%s' "$FULL_PATH_INFO" | sed 's|^/sms/?||; s|/.*$||')
+        [ -z "$BOX" ] && BOX=$(printf '%s' "${QUERY_STRING:-}" | grep -oE 'box=[a-z]+' | head -n 1 | cut -d= -f2)
         [ -z "$BOX" ] && BOX="inbox"
         "$MODEMCTL" sms "$BOX"
         ;;
 
     sms-delete)
         if [ "$REQUEST_METHOD" = "POST" ] || [ "$REQUEST_METHOD" = "DELETE" ]; then
-            SMS_ID=$(echo "$POST_DATA" | grep -oE '"id"[[:space:]]*:[[:space:]]*"?[0-9]+"?' | grep -oE '[0-9]+')
-            [ -z "$SMS_ID" ] && SMS_ID=$(echo "$QUERY_STRING" | grep -oE 'id=[0-9]+' | cut -d= -f2)
+            send_ok_or_action
+            SMS_ID=$(printf '%s' "$POST_DATA" | grep -oE '"id"[[:space:]]*:[[:space:]]*"?[0-9]+"?' | head -n 1 | grep -oE '[0-9]+')
+            [ -z "$SMS_ID" ] && SMS_ID=$(printf '%s' "${QUERY_STRING:-}" | grep -oE 'id=[0-9]+' | head -n 1 | cut -d= -f2)
             "$MODEMCTL" sms-delete "$SMS_ID"
         else
+            send_headers "405 Method Not Allowed" ""
             printf '{"success": false, "error": "sms-delete requires POST or DELETE method."}'
         fi
         ;;
 
-
     get-config)
+        send_ok_or_action
         "$MODEMCTL" get-config
         ;;
 
     set-config)
         if [ "$REQUEST_METHOD" = "POST" ]; then
-            FIELD=$(echo "$POST_DATA" | grep -oE '"field"[[:space:]]*:[[:space:]]*"[^"]+"' | cut -d'"' -f4)
-            VALUE=$(echo "$POST_DATA" | sed 's/.*"value"[[:space:]]*:[[:space:]]*"//' | sed 's/".*//')
+            send_ok_or_action
+            FIELD=$(extract_json_field "$POST_DATA" "field")
+            VALUE=$(extract_json_field "$POST_DATA" "value")
+            NO_APPLY=$(extract_json_field "$POST_DATA" "noApply")
             if [ -z "$FIELD" ]; then
                 printf '{"success": false, "error": "Missing field in POST body."}'
             else
-                "$MODEMCTL" set-config "$FIELD" "$VALUE"
+                if [ "$NO_APPLY" = "1" ] || [ "$NO_APPLY" = "true" ]; then
+                    MODEM_CONFIG_NO_APPLY=1 "$MODEMCTL" set-config "$FIELD" "$VALUE"
+                else
+                    "$MODEMCTL" set-config "$FIELD" "$VALUE"
+                fi
             fi
         else
+            send_headers "405 Method Not Allowed" ""
             printf '{"success": false, "error": "set-config requires POST method."}'
         fi
         ;;
 
+    apply-config)
+        if [ "$REQUEST_METHOD" = "POST" ]; then
+            send_ok_or_action
+            TARGET=$(extract_json_field "$POST_DATA" "group")
+            "$MODEMCTL" apply-config "$TARGET"
+        else
+            send_headers "405 Method Not Allowed" ""
+            printf '{"success": false, "error": "apply-config requires POST method."}'
+        fi
+        ;;
+
     adb-tcp)
+        send_ok_or_action
         if [ "$REQUEST_METHOD" = "POST" ]; then
             ACTION=$(parse_state "$POST_DATA")
             "$MODEMCTL" adb-tcp "${ACTION:-status}"
@@ -213,6 +307,7 @@ case "$ENDPOINT" in
         ;;
 
     autoboot)
+        send_ok_or_action
         if [ "$REQUEST_METHOD" = "POST" ]; then
             ACTION=$(parse_state "$POST_DATA")
             "$MODEMCTL" autoboot "${ACTION:-status}"
@@ -222,6 +317,7 @@ case "$ENDPOINT" in
         ;;
 
     *)
-        printf '{"success": false, "error": "Unknown endpoint: %s"}' "$ENDPOINT"
+        send_headers "404 Not Found" ""
+        printf '{"success": false, "error": "Unknown endpoint: %s"}' "$(json_escape "$ENDPOINT")"
         ;;
 esac

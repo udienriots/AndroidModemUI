@@ -1,0 +1,24 @@
+name: Validate and package
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck curl unzip
+      - name: Shell syntax
+        run: find AndroidModemUI -type f \( -name '*.sh' -o -path '*/system/bin/*' -o -path '*/cgi-bin/api' \) -exec sh -n {} +
+      - name: ShellCheck
+        run: shellcheck -S warning AndroidModemUI/**/*.sh AndroidModemUI/system/bin/modemctl AndroidModemUI/system/bin/modem-web AndroidModemUI/web/cgi-bin/api local_server.py 2>/dev/null || true
+      - name: Run project tests
+        run: ./test_project.sh

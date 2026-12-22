@@ -10,36 +10,24 @@ service autoboot_svc /system/bin/sh /overlay.d/sbin/autoboot.sh
 
 on charger
     exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/autoboot.sh
-    exec u:r:su:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:su:s0 -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /overlay.d/sbin/autoboot.sh
     exec -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /autoboot.sh
 
 on property:ro.bootmode=charger
     exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/autoboot.sh
-    exec u:r:su:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:su:s0 -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /overlay.d/sbin/autoboot.sh
     exec -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /autoboot.sh
 
 on property:ro.boot.mode=charger
     exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/autoboot.sh
-    exec u:r:su:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:su:s0 -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /overlay.d/sbin/autoboot.sh
     exec -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /autoboot.sh
 
 on property:init.svc.charger=running
     exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/autoboot.sh
-    exec u:r:su:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:su:s0 -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /overlay.d/sbin/autoboot.sh
     exec -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /autoboot.sh
@@ -47,19 +35,14 @@ on property:init.svc.charger=running
 # MediaTek KPOC (Kernel Power-Off Charging) triggers
 on property:init.svc.kpoc_charger=running
     exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec -- /system/bin/sh /overlay.d/autoboot.sh
 
 on property:ro.bootmode=kpoc
     exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec -- /system/bin/sh /overlay.d/autoboot.sh
 
 on property:ro.boot.mode=off-charging
     exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/sbin/autoboot.sh
-    exec u:r:magisk:s0 -- /system/bin/sh /overlay.d/autoboot.sh
     exec -- /system/bin/sh /overlay.d/sbin/autoboot.sh
     exec -- /system/bin/sh /overlay.d/autoboot.sh
 

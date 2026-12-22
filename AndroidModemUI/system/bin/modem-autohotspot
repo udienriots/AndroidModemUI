@@ -13,10 +13,11 @@ CONFIG_FILE="$DATA_DIR/modem.conf"
 LOG_FILE="$DATA_DIR/modem-web.log"
 PID_FILE="$DATA_DIR/modem-autohotspot.pid"
 
+umask 077
 mkdir -p "$DATA_DIR" 2>/dev/null
-chmod 777 "$DATA_DIR" 2>/dev/null
+chmod 700 "$DATA_DIR" 2>/dev/null
 touch "$LOG_FILE" 2>/dev/null
-chmod 666 "$LOG_FILE" 2>/dev/null
+chmod 600 "$LOG_FILE" 2>/dev/null
 
 log_msg() {
     local msg="[$(date '+%Y-%m-%d %H:%M:%S')] [AUTOHOTSPOT] $1"
@@ -36,12 +37,13 @@ fi
 echo "$$" > "$PID_FILE"
 trap 'rm -f "$PID_FILE"' EXIT INT TERM
 
-# 1. Check if auto-start is enabled in configuration
+# 1. Check if auto-start is enabled in configuration (parse safely, never source as shell)
 AUTO_START_HOTSPOT=1
-if [ -f "$CONFIG_FILE" ]; then
-    . "$CONFIG_FILE"
-elif [ -f "$MODDIR/config/modem.conf" ]; then
-    . "$MODDIR/config/modem.conf"
+CONF_SOURCE="$CONFIG_FILE"
+[ -f "$CONF_SOURCE" ] || CONF_SOURCE="$MODDIR/config/modem.conf"
+if [ -f "$CONF_SOURCE" ]; then
+    PARSED_AUTO=$(sed -n 's/^AUTO_START_HOTSPOT=//p' "$CONF_SOURCE" 2>/dev/null | tail -n 1 | tr -d ' \r')
+    [ -n "$PARSED_AUTO" ] && AUTO_START_HOTSPOT="$PARSED_AUTO"
 fi
 
 if [ "$AUTO_START_HOTSPOT" != "1" ] && [ "$AUTO_START_HOTSPOT" != "true" ]; then

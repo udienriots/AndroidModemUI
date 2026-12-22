@@ -10,9 +10,12 @@
   let API_BASE = '/cgi-bin/api';
   let csrfToken = '';
   let sessionReady = false;
+  let sessionPromise = null;
   let pollIntervalMs = 2000;
   let pollTimer = null;
   let isRequestPending = false;
+  let usagePeriod = 'daily';
+  const USAGE_STORAGE_KEY = 'modem_ui_daily_usage_v1';
 
   // Previous metrics for traffic calculation
   let prevRxBytes = 0;
@@ -76,6 +79,15 @@
     dashBatteryDesc: document.getElementById('dash-battery-desc'),
     dashBatteryBar: document.getElementById('dash-battery-bar'),
     dashUptime: document.getElementById('dash-uptime'),
+    dashOsVersion: document.getElementById('dash-os-version'),
+    dashDeviceModel: document.getElementById('dash-device-model'),
+
+    // Usage Summary Card
+    usageToggleDaily: document.getElementById('usage-toggle-daily'),
+    usageToggleWeekly: document.getElementById('usage-toggle-weekly'),
+    usageThisPeriod: document.getElementById('usage-this-period'),
+    usageAverageDay: document.getElementById('usage-average-day'),
+    usageSummaryChart: document.getElementById('usage-summary-chart'),
 
     // Cellular Tab
     netOperator: document.getElementById('net-operator'),
@@ -114,6 +126,8 @@
     sysMagisk: document.getElementById('sys-magisk'),
     sysKernel: document.getElementById('sys-kernel'),
     sysUptime: document.getElementById('sys-uptime'),
+    sysWebPort: document.getElementById('sys-web-port'),
+    sysPollInterval: document.getElementById('sys-poll-interval'),
     btnOpenRebootModal: document.getElementById('btn-open-reboot-modal'),
 
     // Logs Tab
@@ -132,38 +146,54 @@
      API Gateway Layer
      ========================================================================== */
 
-  async function ensureSession() {
-    if (sessionReady) return;
-    const response = await fetch(`${API_BASE}/session`, {
-      method: 'GET',
-      credentials: 'same-origin',
-      headers: { 'Accept': 'application/json' }
-    });
-    if (!response.ok) throw new Error(`Session setup failed (${response.status})`);
-    const data = await response.json();
-    if (!data.success || !data.csrfToken) throw new Error('Session setup returned no token');
-    csrfToken = data.csrfToken;
-    sessionReady = true;
+  async function ensureSession(force = false) {
+    if (sessionReady && !force) return;
+    if (sessionPromise && !force) return sessionPromise;
+
+    sessionPromise = (async () => {
+      const response = await fetch(`${API_BASE}/session`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { 'Accept': 'application/json' }
+      });
+      if (!response.ok) throw new Error(`Session setup failed (${response.status})`);
+      const data = await response.json();
+      if (!data.success || !data.csrfToken) throw new Error('Session setup returned no token');
+      csrfToken = data.csrfToken;
+      sessionReady = true;
+    })();
+
+    try {
+      await sessionPromise;
+    } finally {
+      sessionPromise = null;
+    }
   }
 
-  async function apiRequest(endpoint, method = 'GET', body = null) {
+  async function apiRequest(endpoint, method = 'GET', body = null, _retried = false) {
     await ensureSession();
     const url = `${API_BASE}/${endpoint}`;
     const options = {
       method: method,
+      credentials: 'same-origin',
       headers: {
         'Accept': 'application/json',
         'X-Modem-CSRF': csrfToken
       }
     };
 
-    if (body && method === 'POST') {
+    if (body !== null && (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE')) {
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(body);
     }
 
     try {
       const response = await fetch(url, options);
+      if (response.status === 401 && !_retried) {
+        sessionReady = false;
+        await ensureSession(true);
+        return await apiRequest(endpoint, method, body, true);
+      }
       if (!response.ok) {
         throw new Error(`HTTP Error ${response.status}`);
       }
@@ -171,7 +201,7 @@
     } catch (err) {
       console.warn(`API Request to ${url} failed:`, err);
       // Fallback check: if /cgi-bin/api failed, try /api/
-      if (API_BASE.includes('cgi-bin')) {
+      if (API_BASE.includes('cgi-bin') && !_retried) {
         try {
           const fallbackUrl = `/api/${endpoint}`;
           const res = await fetch(fallbackUrl, options);
@@ -254,10 +284,14 @@
     const sys = data.system || {};
 
     // 1. Header Updates
+    const hasBatt = sys.battery_level !== undefined && sys.battery_level !== null && sys.battery_level !== '';
+    const battText = hasBatt ? `${sys.battery_level}%` : '--%';
     elements.headerOperator.textContent = cell.operator || 'No SIM';
-    elements.headerBattery.textContent = `${sys.battery_level || '--'}%`;
+    elements.headerBattery.textContent = battText;
     elements.dashUptime.textContent = sys.uptime_formatted || '--';
     elements.sysUptime.textContent = sys.uptime_formatted || '--';
+    if (elements.dashOsVersion) elements.dashOsVersion.textContent = `Android ${sys.android_version || '--'}`;
+    if (elements.dashDeviceModel) elements.dashDeviceModel.textContent = sys.model || 'Android';
 
     // Signal level & bars in header
     const sigLvl = cell.signal_level || 0;
@@ -270,7 +304,7 @@
     const drawerSig = document.getElementById('drawer-signal');
     if (drawerSig) drawerSig.textContent = cell.signal_dbm || '-- dBm';
     const drawerBat = document.getElementById('drawer-battery');
-    if (drawerBat) drawerBat.textContent = `${sys.battery_level || '--'}%`;
+    if (drawerBat) drawerBat.textContent = battText;
 
     document.getElementById('header-online-text').textContent = 'Online';
     document.getElementById('chip-online').classList.add('pulse-badge');
@@ -315,6 +349,9 @@
         prevRxBytes = totalRx;
         prevTxBytes = totalTx;
         prevTimestamp = now;
+
+        recordUsageDelta(deltaRx + deltaTx);
+        renderUsageSummary();
       }
     }
 
@@ -410,10 +447,10 @@
     elements.dashStorageDesc.textContent = `${storageUsed} / ${storageTotal}`;
     elements.dashStorageBar.style.width = `${Math.min(100, Math.max(5, storagePct))}%`;
 
-    const battLvl = sys.battery_level || 0;
+    const battLvl = hasBatt ? Number(sys.battery_level) : 0;
     const battTemp = sys.battery_temp_c || '--';
-    elements.dashBatteryDesc.textContent = `${battLvl}% · ${battTemp}°C (${sys.battery_status || 'Discharging'})`;
-    elements.dashBatteryBar.style.width = `${Math.min(100, Math.max(5, battLvl))}%`;
+    elements.dashBatteryDesc.textContent = `${hasBatt ? battLvl : '--'}% · ${battTemp}°C (${sys.battery_status || 'Discharging'})`;
+    elements.dashBatteryBar.style.width = `${Math.min(100, Math.max(hasBatt ? 5 : 0, battLvl))}%`;
 
     // 6. System Tab Specs
     elements.sysModel.textContent = sys.model || 'Android';
@@ -486,6 +523,81 @@
   }
 
   /* ==========================================================================
+     Usage Summary (Daily / Weekly persisted in localStorage)
+     ========================================================================== */
+
+  function getUsageBuckets() {
+    try {
+      const raw = localStorage.getItem(USAGE_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function recordUsageDelta(bytes) {
+    if (!bytes || bytes <= 0) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const buckets = getUsageBuckets();
+    buckets[today] = (buckets[today] || 0) + bytes;
+    // Keep last 30 days
+    const keys = Object.keys(buckets).sort();
+    while (keys.length > 30) {
+      delete buckets[keys.shift()];
+    }
+    try {
+      localStorage.setItem(USAGE_STORAGE_KEY, JSON.stringify(buckets));
+    } catch (_) {}
+  }
+
+  function renderUsageSummary() {
+    if (!elements.usageThisPeriod || !elements.usageAverageDay || !elements.usageSummaryChart) return;
+    const buckets = getUsageBuckets();
+    const daysCount = usagePeriod === 'weekly' ? 7 : 1;
+    const labels = [];
+    const values = [];
+    const now = new Date();
+    let total = 0;
+
+    for (let i = daysCount - 1; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - i);
+      const key = d.toISOString().slice(0, 10);
+      const v = buckets[key] || 0;
+      labels.push(key.slice(5));
+      values.push(v);
+      total += v;
+    }
+
+    const totalF = formatBytes(total);
+    const avgF = formatBytes(total / daysCount);
+    elements.usageThisPeriod.textContent = `${totalF.val} ${totalF.unit}`;
+    elements.usageAverageDay.textContent = `${avgF.val} ${avgF.unit}`;
+
+    const canvas = elements.usageSummaryChart;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const maxVal = Math.max(1024, ...values);
+    const barGap = 12;
+    const barWidth = Math.max(16, (w - barGap * (values.length + 1)) / values.length);
+    values.forEach((v, idx) => {
+      const bh = Math.max(4, (v / maxVal) * (h - 28));
+      const x = barGap + idx * (barWidth + barGap);
+      const y = h - 18 - bh;
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.75)';
+      ctx.fillRect(x, y, barWidth, bh);
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(labels[idx], x + barWidth / 2, h - 4);
+    });
+  }
+
+  /* ==========================================================================
      Connected Clients Tab
      ========================================================================== */
 
@@ -518,11 +630,11 @@
     clients.forEach(c => {
       html += `
         <tr>
-          <td><strong>${c.hostname || 'Device'}</strong></td>
-          <td><code class="code">${c.ip || '--'}</code></td>
-          <td><code>${c.mac || '--'}</code></td>
-          <td><span class="badge-pill">${c.interface || 'wlan0'}</span></td>
-          <td><span class="status-indicator-pill active">${c.status || 'CONNECTED'}</span></td>
+          <td><strong>${escapeHtml(c.hostname || 'Device')}</strong></td>
+          <td><code class="code">${escapeHtml(c.ip || '--')}</code></td>
+          <td><code>${escapeHtml(c.mac || '--')}</code></td>
+          <td><span class="badge-pill">${escapeHtml(c.interface || 'wlan0')}</span></td>
+          <td><span class="status-indicator-pill active">${escapeHtml(c.status || 'CONNECTED')}</span></td>
         </tr>
       `;
     });
@@ -556,13 +668,13 @@
 
       html += `
         <tr>
-          <td><strong>${i.name}</strong></td>
-          <td><span class="badge-pill">${i.type}</span></td>
-          <td><span class="status-indicator-pill ${isUp ? 'active' : ''}">${i.state}</span></td>
-          <td><code>${i.ipv4 && i.ipv4 !== 'null' ? i.ipv4 : '—'}</code></td>
-          <td><code>${i.ipv6 && i.ipv6 !== 'null' ? i.ipv6 : '—'}</code></td>
-          <td>${rxF.val} ${rxF.unit}</td>
-          <td>${txF.val} ${txF.unit}</td>
+          <td><strong>${escapeHtml(i.name || '')}</strong></td>
+          <td><span class="badge-pill">${escapeHtml(i.type || 'other')}</span></td>
+          <td><span class="status-indicator-pill ${isUp ? 'active' : ''}">${escapeHtml(i.state || 'DOWN')}</span></td>
+          <td><code>${escapeHtml(i.ipv4 && i.ipv4 !== 'null' ? i.ipv4 : '—')}</code></td>
+          <td><code>${escapeHtml(i.ipv6 && i.ipv6 !== 'null' ? i.ipv6 : '—')}</code></td>
+          <td>${escapeHtml(rxF.val)} ${escapeHtml(rxF.unit)}</td>
+          <td>${escapeHtml(txF.val)} ${escapeHtml(txF.unit)}</td>
         </tr>
       `;
     });
@@ -625,7 +737,7 @@
       descEl = elements.airplaneStateText;
     }
 
-    const prevChecked = toggleEl ? !toggleEl.checked : (targetState !== 'on');
+    const prevChecked = (targetState !== 'on');
     if (toggleEl) {
       toggleEl.disabled = true;
       toggleEl.checked = (targetState === 'on');
@@ -706,6 +818,22 @@
     // Refresh buttons
     elements.btnRefreshClients.addEventListener('click', loadConnectedClients);
     elements.btnRefreshLogs.addEventListener('click', loadServiceLogs);
+
+    // Usage summary toggle buttons
+    if (elements.usageToggleDaily && elements.usageToggleWeekly) {
+      elements.usageToggleDaily.addEventListener('click', () => {
+        usagePeriod = 'daily';
+        elements.usageToggleDaily.classList.add('active');
+        elements.usageToggleWeekly.classList.remove('active');
+        renderUsageSummary();
+      });
+      elements.usageToggleWeekly.addEventListener('click', () => {
+        usagePeriod = 'weekly';
+        elements.usageToggleWeekly.classList.add('active');
+        elements.usageToggleDaily.classList.remove('active');
+        renderUsageSummary();
+      });
+    }
 
     // Reboot modal controls (PRD Section 20)
     elements.btnOpenRebootModal.addEventListener('click', () => {
@@ -792,9 +920,28 @@
     if (tabId === 'clients') loadConnectedClients();
     if (tabId === 'interfaces') loadNetworkInterfaces();
     if (tabId === 'logs') loadServiceLogs();
+    if (tabId === 'sms' && currentSmsData.length === 0) loadSMS(currentSmsBox);
+    if (tabId === 'settings') loadSettings();
+    if (tabId === 'tethering') loadTetheringDetails();
 
     // Set URL hash
     window.location.hash = tabId;
+  }
+
+  async function loadTetheringDetails() {
+    try {
+      const [hs, usb] = await Promise.all([
+        apiRequest('hotspot').catch(() => null),
+        apiRequest('usb-tether').catch(() => null)
+      ]);
+      if (hs) {
+        if (elements.hotspotSsid && hs.ssid) elements.hotspotSsid.textContent = hs.ssid;
+        if (elements.hotspotBand && hs.band) elements.hotspotBand.textContent = hs.band;
+      }
+      if (usb && elements.usbIfaceName) {
+        elements.usbIfaceName.textContent = usb.interface && usb.interface !== 'none' ? usb.interface : 'Not connected';
+      }
+    } catch (_) {}
   }
 
   function setupNavigation() {
@@ -897,8 +1044,7 @@
       btn.classList.toggle('active', btn.dataset.box === box);
     });
 
-    fetch(API_BASE + '/sms?box=' + box)
-      .then(r => r.json())
+    apiRequest('sms?box=' + encodeURIComponent(box))
       .then(data => {
         loading.style.display = 'none';
         if (!data.success || !data.messages || data.messages.length === 0) {
@@ -952,11 +1098,11 @@
           '<div class="sms-item-meta">' +
             '<span class="sms-item-sender">' + escapeHtml(addr) + '</span>' +
             (isSent ? '<span class="sms-type-badge">Terkirim</span>' : '') +
-            '<span class="sms-item-time">' + dateStr + '</span>' +
+            '<span class="sms-item-time">' + escapeHtml(dateStr) + '</span>' +
           '</div>' +
           '<div class="sms-item-preview">' + escapeHtml(preview) + (msg.body && msg.body.length > 80 ? '…' : '') + '</div>' +
         '</div>' +
-        '<button class="sms-item-del" title="Hapus" data-id="' + msg.id + '">' +
+        '<button class="sms-item-del" title="Hapus" data-id="' + escapeHtml(msg.id) + '">' +
           '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg>' +
         '</button>';
 
@@ -1016,13 +1162,7 @@
   }
 
   function deleteSMS(id) {
-    fetch(API_BASE + '/sms-delete', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', 'X-Modem-CSRF': csrfToken },
-      body: JSON.stringify({ id: String(id) })
-    })
-    .then(r => r.json())
+    apiRequest('sms-delete', 'POST', { id: String(id) })
     .then(data => {
       if (data.success) {
         closeSMSDetail();
@@ -1074,22 +1214,18 @@
     setupVisibilityHandler();
     setupSMSListeners();
     setupSettingsListeners();
+    renderUsageSummary();
 
-    // Load SMS when SMS tab is activated
-    document.querySelectorAll('[data-tab="sms"]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        if (currentSmsData.length === 0) loadSMS('inbox');
+    // Initial data fetch (share single session request)
+    ensureSession()
+      .then(() => {
+        fetchOverallStatus();
+        loadConnectedClients();
+        loadTetheringDetails();
+      })
+      .catch(() => {
+        fetchOverallStatus();
       });
-    });
-
-    // Load Settings when Settings tab is activated (lazy load)
-    document.querySelectorAll('[data-tab="settings"]').forEach(btn => {
-      btn.addEventListener('click', loadSettings);
-    });
-
-    // Initial data fetch
-    fetchOverallStatus();
-    loadConnectedClients();
 
     // Periodic polling loop
     pollTimer = setInterval(fetchOverallStatus, pollIntervalMs);
@@ -1104,10 +1240,10 @@
   function loadSettings() {
     if (settingsLoaded) return; // only fetch once per session unless forced
 
-    // Load config, ADB TCP, and Auto-boot status in parallel
-    const configPromise = fetch(API_BASE + '/get-config').then(r => r.json());
-    const adbPromise = fetch(API_BASE + '/adb-tcp').then(r => r.json()).catch(() => null);
-    const autobootPromise = fetch(API_BASE + '/autoboot').then(r => r.json()).catch(() => null);
+    // Load config, ADB TCP, and Auto-boot status in parallel (after session ready)
+    const configPromise = apiRequest('get-config');
+    const adbPromise = apiRequest('adb-tcp').catch(() => null);
+    const autobootPromise = apiRequest('autoboot').catch(() => null);
 
     Promise.all([configPromise, adbPromise, autobootPromise])
       .then(([cfg, adbData, autobootData]) => {
@@ -1172,13 +1308,33 @@
     if (maskedEl && cfg.HOTSPOT_KEY_MASKED) {
       maskedEl.textContent = 'Current: ' + cfg.HOTSPOT_KEY_MASKED;
     }
+
+    // Update System tab port & polling badges
+    if (elements.sysWebPort && cfg.PORT) {
+      elements.sysWebPort.textContent = `Port ${cfg.PORT} (HTTP)`;
+    }
+    if (elements.sysPollInterval && cfg.POLL_INTERVAL) {
+      elements.sysPollInterval.textContent = `${cfg.POLL_INTERVAL} ms`;
+    }
+    if (elements.hotspotSsid && cfg.HOTSPOT_SSID) {
+      elements.hotspotSsid.textContent = cfg.HOTSPOT_SSID;
+    }
+    if (elements.hotspotBand && cfg.HOTSPOT_BAND) {
+      elements.hotspotBand.textContent = cfg.HOTSPOT_BAND;
+    }
+    const parsedPoll = parseInt(cfg.POLL_INTERVAL, 10);
+    if (parsedPoll >= 500 && parsedPoll !== pollIntervalMs) {
+      pollIntervalMs = parsedPoll;
+      clearInterval(pollTimer);
+      pollTimer = setInterval(fetchOverallStatus, pollIntervalMs);
+    }
   }
 
   /**
-   * Collect fields for a group and POST them one-by-one to set-config.
-   * group = 'hotspot' | 'server'
+   * Collect fields for a group and POST them sequentially with noApply=true,
+   * then call apply-config once so modem.conf writes never race and services restart once.
    */
-  function saveSettingsGroup(group, btn) {
+  async function saveSettingsGroup(group, btn) {
     const fieldMap = {
       hotspot: [
         { id: 'cfg-hotspot-ssid',        field: 'HOTSPOT_SSID',        type: 'text' },
@@ -1197,7 +1353,7 @@
     };
 
     const fields = fieldMap[group] || [];
-    const promises = [];
+    const payload = [];
 
     fields.forEach(f => {
       const el = document.getElementById(f.id);
@@ -1209,18 +1365,10 @@
         value = el.value.trim();
       }
       if (f.skipEmpty && !value) return; // skip blank password = keep existing
-
-      promises.push(
-        fetch(API_BASE + '/set-config', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', 'X-Modem-CSRF': csrfToken },
-          body: JSON.stringify({ field: f.field, value: value })
-        }).then(r => r.json())
-      );
+      payload.push({ field: f.field, value: value, noApply: true });
     });
 
-    if (promises.length === 0) {
+    if (payload.length === 0) {
       showToast('Nothing to save.', 'info');
       return;
     }
@@ -1228,12 +1376,17 @@
     btn.classList.add('saving');
     btn.textContent = 'Saving…';
 
-    Promise.all(promises).then(results => {
-      const errors = results.filter(r => !r.success);
+    try {
+      const results = [];
+      for (const item of payload) {
+        results.push(await apiRequest('set-config', 'POST', item));
+      }
+      const errors = results.filter(r => !r || !r.success);
       if (errors.length > 0) {
-        const msg = errors.map(e => e.error).join('; ');
+        const msg = errors.map(e => (e && e.error) ? e.error : 'Unknown error').join('; ');
         showToast('Save error: ' + msg, 'error');
       } else {
+        await apiRequest('apply-config', 'POST', { group: group }).catch(() => null);
         showToast('Settings saved successfully!', 'success');
         btn.classList.add('saved');
         btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg> Saved!';
@@ -1244,24 +1397,31 @@
         // Reset loaded flag so next open re-fetches
         settingsLoaded = false;
 
-        // If poll interval changed, update live
+        // If poll interval / port changed, update live labels
         if (group === 'server') {
-          const newInterval = parseInt(document.getElementById('cfg-poll-interval')?.value);
+          const newInterval = parseInt(document.getElementById('cfg-poll-interval')?.value, 10);
           if (newInterval >= 500 && newInterval !== pollIntervalMs) {
             pollIntervalMs = newInterval;
             clearInterval(pollTimer);
             pollTimer = setInterval(fetchOverallStatus, pollIntervalMs);
           }
+          if (elements.sysPollInterval && newInterval >= 500) {
+            elements.sysPollInterval.textContent = `${newInterval} ms`;
+          }
+          const newPort = document.getElementById('cfg-port')?.value;
+          if (elements.sysWebPort && newPort) {
+            elements.sysWebPort.textContent = `Port ${newPort} (HTTP)`;
+          }
         }
       }
-    }).catch(() => {
+    } catch (_) {
       showToast('Network error while saving settings.', 'error');
-    }).finally(() => {
+    } finally {
       btn.classList.remove('saving');
       if (!btn.classList.contains('saved')) {
         btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg> Save ' + (group === 'hotspot' ? 'Hotspot' : 'Server') + ' Settings';
       }
-    });
+    }
   }
 
   function setupSettingsListeners() {
@@ -1296,13 +1456,7 @@
         adbToggle.disabled = true;
         showToast(`${state === 'on' ? 'Enabling' : 'Disabling'} ADB over Wi-Fi...`, 'info');
 
-        fetch(API_BASE + '/adb-tcp', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', 'X-Modem-CSRF': csrfToken },
-          body: JSON.stringify({ state: state })
-        })
-        .then(r => r.json())
+        apiRequest('adb-tcp', 'POST', { state: state })
         .then(data => {
           adbToggle.disabled = false;
           if (data.success) {
@@ -1340,13 +1494,7 @@
           'info'
         );
 
-        fetch(API_BASE + '/autoboot', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', 'X-Modem-CSRF': csrfToken },
-          body: JSON.stringify({ state: state })
-        })
-        .then(r => r.json())
+        apiRequest('autoboot', 'POST', { state: state })
         .then(data => {
           autobootToggle.disabled = false;
           if (data.success) {

@@ -5,6 +5,11 @@
 # Boots device automatically when USB charger is connected and battery >= MIN_CAPACITY
 ##########################################################################################
 
+# Prevent concurrent executions from multiple init triggers
+LOCK_DIR="/tmp/autoboot.lock"
+mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+trap 'rmdir "$LOCK_DIR" 2>/dev/null' EXIT INT TERM
+
 # 1. Mount unencrypted partitions if available to check for disabled flag
 for p in cache persist metadata; do
     [ -d "/$p" ] || mkdir -p "/$p" 2>/dev/null
@@ -57,9 +62,9 @@ if [ -z "$CAPACITY" ]; then
     exit 0
 fi
 
-# Sanitize capacity to integer
+# Sanitize capacity to integer; do not force-reboot on unreadable/invalid values
 case "$CAPACITY" in
-    ''|*[!0-9]*) CAPACITY=100 ;;
+    ''|*[!0-9]*) exit 0 ;;
 esac
 
 MIN_CAPACITY=5
@@ -74,21 +79,24 @@ MAX_ATTEMPTS=10
 attempt=0
 while [ "$attempt" -lt "$MAX_ATTEMPTS" ]; do
     sleep 10
+    CAPACITY=""
     for cap_path in /sys/class/power_supply/battery/capacity \
-                    /sys/class/power_supply/bms/capacity; do
+                    /sys/class/power_supply/bms/capacity \
+                    /sys/class/power_supply/usb/capacity; do
         if [ -f "$cap_path" ]; then
             CAPACITY=$(cat "$cap_path" 2>/dev/null)
             [ -n "$CAPACITY" ] && break
         fi
     done
     case "$CAPACITY" in
-        ''|*[!0-9]*) CAPACITY=100 ;;
+        ''|*[!0-9]*) attempt=$((attempt + 1)); continue ;;
     esac
-    if [ "$CAPACITY" -ge "$MIN_CAPACITY" ] || [ "$attempt" -eq $((MAX_ATTEMPTS - 1)) ]; then
+    if [ "$CAPACITY" -ge "$MIN_CAPACITY" ]; then
         sleep 1
         reboot_device
         exit 0
     fi
     attempt=$((attempt + 1))
 done
+exit 0
 

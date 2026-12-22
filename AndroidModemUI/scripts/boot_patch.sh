@@ -43,8 +43,13 @@ if $magiskboot cpio ramdisk.cpio "exists init" >/dev/null 2>&1; then
     echo "- Patching magiskinit to bypass charger mode abort..."
     $magiskboot cpio ramdisk.cpio "extract init init_bin" >/dev/null 2>&1
     if [ -f init_bin ]; then
-        $magiskboot hexpatch init_bin 6368617267657200 6e6f636861726700 >/dev/null 2>&1
-        $magiskboot cpio ramdisk.cpio "add 0750 init init_bin" >/dev/null 2>&1
+        if $magiskboot hexpatch init_bin 6368617267657200 6e6f636861726700 >/dev/null 2>&1; then
+            if ! $magiskboot cpio ramdisk.cpio "add 0750 init init_bin" >/dev/null 2>&1; then
+                echo "! Warning: Failed to update patched init in ramdisk.cpio"
+            fi
+        else
+            echo "! Notice: charger string not found in init binary; leaving init unmodified."
+        fi
         rm -f init_bin
     fi
 fi
@@ -81,9 +86,7 @@ if [ $? -ne 0 ]; then
 fi
 
 echo "- Repacking boot image..."
-$magiskboot repack "$BOOTIMAGE" >/dev/null 2>&1
-
-if [ ! -f new-boot.img ]; then
+if ! $magiskboot repack "$BOOTIMAGE" >/dev/null 2>&1 || [ ! -f new-boot.img ]; then
     echo "! Failed to repack new-boot.img"
     $magiskboot cleanup 2>/dev/null
     exit 1

@@ -61,11 +61,18 @@ sanitize_arg() {
     echo "$1" | tr -cd 'a-zA-Z0-9_-'
 }
 
+json_escape() {
+    # Escape a string for safe embedding in JSON
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/ /g' | tr -d '\000-\010\013-\037\r'
+}
+
 # Auto-detect a friendly SSID from the device model name
 # Used when HOTSPOT_SSID is empty in modem.conf
 get_device_ssid() {
-    if [ -n "$HOTSPOT_SSID" ]; then
-        echo "$HOTSPOT_SSID"
+    local cfg_ssid="$HOTSPOT_SSID"
+    [ -z "$cfg_ssid" ] && cfg_ssid=$(read_config_key "HOTSPOT_SSID" "")
+    if [ -n "$cfg_ssid" ]; then
+        echo "$cfg_ssid"
         return
     fi
     local model=""
@@ -285,8 +292,8 @@ detect_ap_iface() {
         return 0
     fi
 
-    # 2. Interface yang sudah punya IP 192.168.x.x
-    local ipiface=$(ip -o -4 addr show 2>/dev/null | grep -E "inet 192\.168\." | awk '{print $2}' | head -n 1)
+    # 2. Interface yang sudah punya IP hotspot umum (192.168.43.x / 192.168.50.x)
+    local ipiface=$(ip -o -4 addr show 2>/dev/null | grep -E "inet 192\.168\.(43|50)\." | awk '{print $2}' | grep -E "^(wlan|ap|softap)[0-9]+" | head -n 1)
     if [ -n "$ipiface" ] && [ -d "/sys/class/net/$ipiface" ]; then
         echo "$ipiface"
         return 0
@@ -314,8 +321,8 @@ setup_hotspot_gateway() {
     local iface=$(detect_ap_iface)
     log_event "INFO" "Adding alias IP 192.168.43.1 to $iface for Web UI access..."
 
-    # Cek apakah alias sudah ada
-    if ip -4 addr show dev "$iface" 2>/dev/null | grep -q "192.168.43.1"; then
+    # Cek apakah alias sudah ada (exact IP match)
+    if ip -4 addr show dev "$iface" 2>/dev/null | grep -qE "inet 192\.168\.43\.1/"; then
         log_event "INFO" "Alias 192.168.43.1 already present on $iface."
         return 0
     fi
@@ -368,66 +375,27 @@ set_hotspot() {
             cmd connectivity start-tethering wifi 2>/dev/null ||             cmd tethering start-tethering wifi 2>/dev/null ||             svc wifi hotspot enable 2>/dev/null
             sleep 2
 
-            # 4. Android 13 (LineageOS 20) Fallback: IWifiManager.startTetheredHotspot (method 64)
-            if [ "$(get_hotspot_status)" != "enabled" ]; then
-                log_event "INFO" "Invoking Android 13 startTetheredHotspot (method 64)..."
-                service call wifi 64 i32 0 s16 "com.android.shell" >/dev/null 2>&1 ||                 service call wifi 64 i32 0 s16 "android" >/dev/null 2>&1
-                sleep 2
-            fi
-
-            # 5. Probing alternative modern Android Binder codes
-            if [ "$(get_hotspot_status)" != "enabled" ]; then
-                log_event "INFO" "Probing modern Binder codes (63, 47, 55, 68)..."
-                for code in 63 47 55 68; do
-                    service call wifi "$code" i32 0 s16 "com.android.shell" >/dev/null 2>&1 ||                     service call wifi "$code" i32 0 s16 "android" >/dev/null 2>&1 ||                     service call wifi "$code" >/dev/null 2>&1
-                    sleep 1
-                    if [ "$(get_hotspot_status)" = "enabled" ]; then
-                        log_event "INFO" "Hotspot enabled via Binder transaction code $code"
-                        break
-                    fi
-                done
-            fi
-
-            # 6. Direct cmd wifi start-softap with credentials (Android 11-14)
+            # 4. Direct cmd wifi start-softap with credentials (Android 10+)
+            # Note: hardcoded Binder transaction codes were removed to avoid crashing system_server across ROMs.
             if [ "$(get_hotspot_status)" != "enabled" ]; then
                 local ssid="$(get_device_ssid)"
-                local pass="${HOTSPOT_KEY:-12345678}"
-                local sec="${HOTSPOT_SECURITY:-wpa2}"
-                log_event "INFO" "Attempting cmd wifi start-softap ($ssid)..."
+                local pass="${HOTSPOT_KEY:-$(read_config_key "HOTSPOT_KEY" "12345678")}"
+                local sec="${HOTSPOT_SECURITY:-$(read_config_key "HOTSPOT_SECURITY" "wpa2")}"
+                local band_cfg="${HOTSPOT_BAND:-$(read_config_key "HOTSPOT_BAND" "2.4GHz")}"
+                local band_flag=2
+                case "$band_cfg" in
+                    5|5GHz|5G*) band_flag=5 ;;
+                esac
+                log_event "INFO" "Attempting cmd wifi start-softap ($ssid, band=${band_flag}GHz)..."
                 if [ -n "$pass" ] && [ "$sec" != "open" ]; then
-                    cmd wifi start-softap "$ssid" "$sec" "$pass" -b 2 >/dev/null 2>&1
+                    cmd wifi start-softap "$ssid" "$sec" "$pass" -b "$band_flag" >/dev/null 2>&1
                 else
-                    cmd wifi start-softap "$ssid" open -b 2 >/dev/null 2>&1
+                    cmd wifi start-softap "$ssid" open -b "$band_flag" >/dev/null 2>&1
                 fi
                 sleep 2
             fi
 
-            # 7. Legacy fallback for Android 5.1/ColorOS: method 34
-            if [ "$(get_hotspot_status)" != "enabled" ]; then
-                log_event "INFO" "Probing legacy Binder codes (34, 33, 35, 36, 29)..."
-                for code in 34 33 35 36 30 29; do
-                    service call wifi "$code" i32 0 i32 1 >/dev/null 2>&1
-                    sleep 1
-                    if [ "$(get_hotspot_status)" = "enabled" ]; then
-                        log_event "INFO" "Hotspot activated via legacy Binder code $code"
-                        break
-                    fi
-                done
-            fi
-
-            # 8. UI intent toggle as ultimate fallback if still not enabled
-            if [ "$(get_hotspot_status)" != "enabled" ]; then
-                log_event "INFO" "Triggering TetherSettings UI toggle fallback..."
-                am start -a android.settings.TETHER_SETTINGS 2>/dev/null ||                 am start -n com.android.settings/.TetherSettings 2>/dev/null
-                sleep 1
-                input keyevent 20 2>/dev/null  # DPAD_DOWN
-                input keyevent 66 2>/dev/null  # DPAD_CENTER / ENTER
-                sleep 0.5
-                input keyevent 4 2>/dev/null   # BACK (dismiss settings UI)
-                sleep 2
-            fi
-
-            # 9. Service init fallback
+            # 5. Service init fallback
             if [ "$(get_hotspot_status)" != "enabled" ]; then
                 start hostapd 2>/dev/null
             fi
@@ -439,19 +407,7 @@ set_hotspot() {
             svc wifi hotspot disable 2>/dev/null
             cmd wifi stop-softap 2>/dev/null
 
-            # 2. Android 13 stopSoftAp (method 65)
-            service call wifi 65 >/dev/null 2>&1
-            service call wifi 65 i32 0 >/dev/null 2>&1
-
-            # 3. Alternative Android 11/12/14 stop codes
-            for code in 49 57 66 69; do
-                service call wifi "$code" >/dev/null 2>&1
-            done
-
-            # 4. Legacy Android 5.1 code 34 disable
-            service call wifi 34 i32 0 i32 0 >/dev/null 2>&1
-
-            # 5. Terminate hostapd daemon if active
+            # 2. Terminate hostapd daemon if active
             stop hostapd 2>/dev/null
             killall -9 hostapd 2>/dev/null
 
@@ -678,20 +634,21 @@ get_cellular_info() {
         [ -z "$mcc_mnc" ] && mcc_mnc="N/A"
 
         # Detect Network Type (PRD Section 11)
-        local raw_net=$(getprop gsm.network.type | cut -d, -f1 | tr -d '\r\n')
+        local raw_net=$(getprop gsm.network.type | cut -d, -f1 | tr -d ' \r\n')
         case "$raw_net" in
+            *NR*|*5G*) network_type="5G" ;;
             *LTE*|*lte*) network_type="4G LTE" ;;
             *HSPA*|*UMTS*|*3G*|*hspa*) network_type="3G" ;;
             *EDGE*|*GPRS*|*2G*) network_type="2G" ;;
-            *NR*|*5G*) network_type="5G" ;;
             *)
-                # Query dumpsys telephony.registry
-                local dump_net=$(dumpsys telephony.registry 2>/dev/null | grep -i "mDataNetworkType" | head -n 1)
+                # Query dumpsys telephony.registry (match exact network type code/name)
+                local dump_net=$(dumpsys telephony.registry 2>/dev/null | grep -i "mDataNetworkType" | head -n 1 | sed 's/.*=//; s/[^a-zA-Z0-9]//g')
                 case "$dump_net" in
-                    *LTE*|*13|*14|*19) network_type="4G LTE" ;;
-                    *3G*|*UMTS*|*HSPA*|*3|*8|*9|*10|*15) network_type="3G" ;;
-                    *EDGE*|*GPRS*|*1|*2) network_type="2G" ;;
-                    *) network_type="4G LTE" ;; # Default Qualcomm MSM8916 LTE modem
+                    20|NR) network_type="5G" ;;
+                    13|14|19|LTE*) network_type="4G LTE" ;;
+                    3|8|9|10|15|UMTS*|HSPA*|HSDPA*|HSUPA*|HSPAP*) network_type="3G" ;;
+                    1|2|EDGE*|GPRS*) network_type="2G" ;;
+                    *) network_type="Unknown" ;;
                 esac
                 ;;
         esac
@@ -778,15 +735,15 @@ get_cellular_info() {
 
     cat <<EOF
 {
-  "sim_state": "$sim_state",
-  "operator": "$operator",
-  "mcc_mnc": "$mcc_mnc",
-  "network_type": "$network_type",
-  "signal_dbm": "$signal_dbm",
-  "signal_asu": "$signal_asu",
+  "sim_state": "$(json_escape "$sim_state")",
+  "operator": "$(json_escape "$operator")",
+  "mcc_mnc": "$(json_escape "$mcc_mnc")",
+  "network_type": "$(json_escape "$network_type")",
+  "signal_dbm": "$(json_escape "$signal_dbm")",
+  "signal_asu": "$(json_escape "$signal_asu")",
   "signal_level": ${signal_level:-0},
   "data_connected": ${data_connected:-false},
-  "mobile_ip": "$mobile_ip"
+  "mobile_ip": "$(json_escape "$mobile_ip")"
 }
 EOF
 }
@@ -808,8 +765,10 @@ get_interfaces() {
 
         local rx_bytes=0
         local tx_bytes=0
-        [ -f "$ifpath/statistics/rx_bytes" ] && rx_bytes=$(cat "$ifpath/statistics/rx_bytes")
-        [ -f "$ifpath/statistics/tx_bytes" ] && tx_bytes=$(cat "$ifpath/statistics/tx_bytes")
+        [ -f "$ifpath/statistics/rx_bytes" ] && rx_bytes=$(cat "$ifpath/statistics/rx_bytes" 2>/dev/null | tr -cd '0-9')
+        [ -f "$ifpath/statistics/tx_bytes" ] && tx_bytes=$(cat "$ifpath/statistics/tx_bytes" 2>/dev/null | tr -cd '0-9')
+        rx_bytes=${rx_bytes:-0}
+        tx_bytes=${tx_bytes:-0}
 
         local ipv4=$(ip -4 addr show "$name" 2>/dev/null | grep -oE "inet [0-9.]+/[0-9]+" | awk '{print $2}' | head -n 1)
         local ipv6=$(ip -6 addr show "$name" 2>/dev/null | grep -oE "inet6 [0-9a-f:]+/[0-9]+" | awk '{print $2}' | head -n 1)
@@ -845,8 +804,9 @@ EOF
 ##########################################################################################
 get_connected_clients() {
     echo "["
-    local first=1
     local count=0
+    local tmp_clients="/tmp/modemctl_clients.$$"
+    rm -f "$tmp_clients" 2>/dev/null
 
     # Read ARP / Neighbor table
     local neighbors=$(ip neigh show 2>/dev/null)
@@ -854,8 +814,9 @@ get_connected_clients() {
         neighbors=$(tail -n +2 /proc/net/arp | awk '{print $1 " dev " $6 " lladdr " $4 " " $3}')
     fi
 
-    # Loop through entries
-    echo "$neighbors" | while read -r line; do
+    # Avoid subshell variable loss by redirecting into loop
+    printf '%s\n' "$neighbors" > "$tmp_clients" 2>/dev/null
+    while IFS= read -r line; do
         [ -z "$line" ] && continue
         local ip=$(echo "$line" | grep -oE "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+")
         local mac=$(echo "$line" | grep -oE "([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
@@ -870,17 +831,18 @@ get_connected_clients() {
                     [ "$count" -gt 1 ] && echo ","
                     cat <<EOF
   {
-    "ip": "$ip",
-    "mac": "$mac",
-    "interface": "$dev",
+    "ip": "$(json_escape "$ip")",
+    "mac": "$(json_escape "$mac")",
+    "interface": "$(json_escape "$dev")",
     "hostname": "Client-$count",
-    "status": "${state:-CONNECTED}"
+    "status": "$(json_escape "${state:-CONNECTED}")"
   }
 EOF
                 fi
                 ;;
         esac
-    done
+    done < "$tmp_clients"
+    rm -f "$tmp_clients" 2>/dev/null
 
     # If mock mode on desktop Linux and no wifi hotspot clients
     if [ "$IS_ANDROID" -eq 0 ] && [ "$count" -eq 0 ]; then
@@ -1201,15 +1163,18 @@ get_system_info() {
         fi
     fi
 
-    # Storage Info
-    local df_out=$(df -h /data 2>/dev/null | tail -n 1 | tr -s ' ')
+    # Storage Info (-P keeps output single-line even for long device paths)
+    local df_out=$(df -Ph /data 2>/dev/null | tail -n 1 | tr -s ' ')
+    [ -z "$df_out" ] && df_out=$(df -Ph / 2>/dev/null | tail -n 1 | tr -s ' ')
+    [ -z "$df_out" ] && df_out=$(df -h /data 2>/dev/null | tail -n 1 | tr -s ' ')
     [ -z "$df_out" ] && df_out=$(df -h / 2>/dev/null | tail -n 1 | tr -s ' ')
     if [ -n "$df_out" ]; then
-        storage_total=$(echo "$df_out" | cut -d' ' -f2)
-        storage_used=$(echo "$df_out" | cut -d' ' -f3)
-        storage_free=$(echo "$df_out" | cut -d' ' -f4)
-        storage_percent=$(echo "$df_out" | cut -d' ' -f5 | tr -d '% \r\n')
+        storage_total=$(echo "$df_out" | awk '{print $(NF-4)}')
+        storage_used=$(echo "$df_out" | awk '{print $(NF-3)}')
+        storage_free=$(echo "$df_out" | awk '{print $(NF-2)}')
+        storage_percent=$(echo "$df_out" | awk '{print $(NF-1)}' | tr -cd '0-9')
     fi
+    storage_percent=${storage_percent:-0}
 
     # CPU Usage (approximate from /proc/stat)
     if [ -f "/proc/stat" ]; then
@@ -1228,25 +1193,25 @@ get_system_info() {
 
     cat <<EOF
 {
-  "model": "$model",
-  "soc": "$soc",
-  "android_version": "$android_ver",
-  "kernel_version": "$kernel_ver",
-  "architecture": "$arch",
-  "magisk_version": "$magisk_ver",
+  "model": "$(json_escape "$model")",
+  "soc": "$(json_escape "$soc")",
+  "android_version": "$(json_escape "$android_ver")",
+  "kernel_version": "$(json_escape "$kernel_ver")",
+  "architecture": "$(json_escape "$arch")",
+  "magisk_version": "$(json_escape "$magisk_ver")",
   "uptime_seconds": ${uptime_sec:-0},
-  "uptime_formatted": "$uptime_str",
+  "uptime_formatted": "$(json_escape "$uptime_str")",
   "cpu_usage_percent": ${cpu_usage:-0},
   "ram_total_mb": ${ram_total:-0},
   "ram_used_mb": ${ram_used:-0},
   "ram_percent": ${ram_percent:-0},
-  "storage_total": "${storage_total:-0G}",
-  "storage_used": "${storage_used:-0G}",
-  "storage_free": "${storage_free:-0G}",
+  "storage_total": "$(json_escape "${storage_total:-0G}")",
+  "storage_used": "$(json_escape "${storage_used:-0G}")",
+  "storage_free": "$(json_escape "${storage_free:-0G}")",
   "storage_percent": ${storage_percent:-0},
-  "battery_level": ${batt_level:-100},
-  "battery_status": "$batt_status",
-  "battery_temp_c": "$batt_temp"
+  "battery_level": ${batt_level:-0},
+  "battery_status": "$(json_escape "$batt_status")",
+  "battery_temp_c": "$(json_escape "$batt_temp")"
 }
 EOF
 }
@@ -1260,10 +1225,10 @@ get_overall_status() {
     local total_tx=0
     for stats in /sys/class/net/*/statistics; do
         if [ -f "$stats/rx_bytes" ]; then
-            local r=$(cat "$stats/rx_bytes" 2>/dev/null || echo 0)
-            local t=$(cat "$stats/tx_bytes" 2>/dev/null || echo 0)
-            total_rx=$((total_rx + r))
-            total_tx=$((total_tx + t))
+            local r=$(cat "$stats/rx_bytes" 2>/dev/null | tr -cd '0-9')
+            local t=$(cat "$stats/tx_bytes" 2>/dev/null | tr -cd '0-9')
+            total_rx=$((total_rx + ${r:-0}))
+            total_tx=$((total_tx + ${t:-0}))
         fi
     done
 
@@ -1309,8 +1274,8 @@ get_logs() {
     if [ -n "$target_log" ]; then
         local first=1
         tail -n 100 "$target_log" | while IFS= read -r line; do
-            # Sanitize JSON string characters
-            line=$(echo "$line" | sed 's/\\/\\\\/g; s/"/\\"/g')
+            # Sanitize JSON string characters including tabs and control chars
+            line=$(json_escape "$line")
             [ "$first" -eq 0 ] && echo ","
             first=0
             printf '  "%s"' "$line"
@@ -1325,11 +1290,6 @@ get_logs() {
 ##########################################################################################
 # SMS INBOX (Android Content Provider: content://sms)
 ##########################################################################################
-json_escape() {
-    # Escape a string for safe embedding in JSON
-    echo "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/ /g' | tr -d '\000-\011\013-\037'
-}
-
 get_sms() {
     local box="${1:-inbox}"   # inbox | sent | all
     local limit=50
@@ -1339,68 +1299,85 @@ get_sms() {
     case "$box" in
         inbox)   type_filter="1" ;;
         sent)    type_filter="2" ;;
-        all|*)   type_filter="" ;;
+        all)     type_filter="" ;;
+        *)       box="inbox"; type_filter="1" ;;
     esac
 
     if [ "$IS_ANDROID" -ne 1 ]; then
         # Mock data for dev testing
-        echo '{"success":true,"box":"inbox","total":2,"messages":[{"id":"1","address":"+628123456789","body":"Test SMS dari operator","date":"1727979600000","read":"1","type":"1"},{"id":"2","address":"+628987654321","body":"Paket internet Anda habis","date":"1727979000000","read":"0","type":"1"}]}'
+        echo '{"success":true,"box":"'"$box"'","total":2,"messages":[{"id":"1","address":"+628123456789","body":"Test SMS dari operator","date":"1727979600000","read":"1","type":"1"},{"id":"2","address":"+628987654321","body":"Paket internet Anda habis","date":"1727979000000","read":"0","type":"1"}]}'
         return 0
     fi
-
-    # Build content query arguments
-    local where_clause=""
-    [ -n "$type_filter" ] && where_clause="--where \"type=$type_filter\""
 
     # Read SMS via Android content provider (requires root or READ_SMS permission)
     local raw_out
     if [ -n "$type_filter" ]; then
         raw_out=$(content query --uri content://sms --projection _id,address,body,date,read,type \
                   --where "type=$type_filter" \
-                  --sort "date DESC" 2>/dev/null | head -n "$limit")
+                  --sort "date DESC" 2>/dev/null)
     else
         raw_out=$(content query --uri content://sms --projection _id,address,body,date,read,type \
-                  --sort "date DESC" 2>/dev/null | head -n "$limit")
+                  --sort "date DESC" 2>/dev/null)
     fi
 
-    if [ -z "$raw_out" ]; then
-        # Try with am broadcast fallback (some ROMs block content directly)
+    if [ -z "$raw_out" ] && [ "$box" = "inbox" ]; then
         raw_out=$(content query --uri content://sms/inbox --projection _id,address,body,date,read,type \
-                  --sort "date DESC" 2>/dev/null | head -n "$limit")
+                  --sort "date DESC" 2>/dev/null)
+    elif [ -z "$raw_out" ] && [ "$box" = "sent" ]; then
+        raw_out=$(content query --uri content://sms/sent --projection _id,address,body,date,read,type \
+                  --sort "date DESC" 2>/dev/null)
     fi
 
-    # Begin JSON output
-    printf '{"success":true,"box":"%s","messages":[' "$box"
+    # Collapse multi-line SMS records into single lines and emit JSON using a temp file
+    local tmp_sms="/tmp/modemctl_sms.$$"
+    local tmp_msgs="/tmp/modemctl_sms_msgs.$$"
+    rm -f "$tmp_sms" "$tmp_msgs" 2>/dev/null
+
+    printf '%s\n' "$raw_out" | awk '
+        /^Row:/ {
+            if (buf != "") print buf
+            buf = $0
+            next
+        }
+        buf != "" {
+            buf = buf "\\n" $0
+        }
+        END {
+            if (buf != "") print buf
+        }
+    ' | head -n "$limit" > "$tmp_sms" 2>/dev/null
+
     local first=1
     local count=0
-
-    echo "$raw_out" | while IFS= read -r row; do
-        # Each row looks like: Row: N _id=X, address=Y, body=Z, date=T, read=R, type=TY
+    : > "$tmp_msgs"
+    while IFS= read -r row; do
         [ -z "$row" ] && continue
         echo "$row" | grep -q "^Row:" || continue
 
-        local id    ; id=$(echo "$row"     | grep -oE '_id=[^,]+' | cut -d= -f2 | tr -d ' ')
-        local addr  ; addr=$(echo "$row"   | grep -oE 'address=[^,]+' | cut -d= -f2 | tr -d ' ')
-        local date  ; date=$(echo "$row"   | grep -oE 'date=[^,]+' | cut -d= -f2 | tr -d ' ')
-        local read  ; read=$(echo "$row"   | grep -oE 'read=[^,]+' | cut -d= -f2 | tr -d ' ')
-        local type  ; type=$(echo "$row"   | grep -oE 'type=[^,]+' | cut -d= -f2 | tr -d ' ')
-        # Body may contain commas — extract everything after "body="
-        local body  ; body=$(echo "$row"   | sed 's/.*body=//; s/, date=.*//')
+        local id    ; id=$(echo "$row"     | sed -n 's/.* _id=\([^,]*\).*/\1/p' | tr -d ' ')
+        local addr  ; addr=$(echo "$row"   | sed -n 's/.*, address=\([^,]*\).*/\1/p' | tr -d ' ')
+        local date  ; date=$(echo "$row"   | sed -n 's/.*, date=\([0-9]*\), read=.*/\1/p')
+        local read  ; read=$(echo "$row"   | sed -n 's/.*, read=\([0-9]*\), type=.*/\1/p')
+        local type  ; type=$(echo "$row"   | sed -n 's/.*, type=\([0-9]*\).*/\1/p')
+        # Body may contain commas or ", date=" text — anchor to trailing ", date=<digits>, read="
+        local body  ; body=$(echo "$row"   | sed -n 's/.*, body=\(.*\), date=[0-9]*, read=[0-9]*, type=[0-9]*.*/\1/p')
 
-        # Skip empty rows
         [ -z "$id" ] && continue
 
         local esc_addr ; esc_addr=$(json_escape "$addr")
         local esc_body ; esc_body=$(json_escape "$body")
 
-        [ "$first" -eq 0 ] && printf ','
+        [ "$first" -eq 0 ] && printf ',' >> "$tmp_msgs"
         first=0
         printf '{"id":"%s","address":"%s","body":"%s","date":"%s","read":"%s","type":"%s"}' \
-               "$id" "$esc_addr" "$esc_body" "$date" "$read" "$type"
+               "$(json_escape "$id")" "$esc_addr" "$esc_body" "$(json_escape "$date")" "$(json_escape "$read")" "$(json_escape "$type")" >> "$tmp_msgs"
         count=$((count + 1))
-    done
+    done < "$tmp_sms"
 
+    printf '{"success":true,"box":"%s","total":%d,"messages":[' "$(json_escape "$box")" "$count"
+    cat "$tmp_msgs" 2>/dev/null
     printf ']}'
+    rm -f "$tmp_sms" "$tmp_msgs" 2>/dev/null
 }
 
 delete_sms() {
@@ -1487,24 +1464,27 @@ EOF
         if [ "$klen" -le 4 ]; then
             key_masked="****"
         else
-            key_masked=$(echo "$HOTSPOT_KEY" | cut -c1-2)
-            key_masked="${key_masked}$(printf '%0.s*' $(seq 1 $((klen-4))))"
-            key_masked="${key_masked}$(echo "$HOTSPOT_KEY" | rev | cut -c1-2 | rev)"
+            key_masked=$(awk -v s="$HOTSPOT_KEY" 'BEGIN {
+                n = length(s)
+                stars = ""
+                for (i = 0; i < n - 4; i++) stars = stars "*"
+                print substr(s, 1, 2) stars substr(s, n - 1, 2)
+            }')
         fi
     fi
 
     cat <<EOF
 {
-  "PORT": "$PORT",
-  "BIND_ADDRESS": "$BIND_ADDRESS",
-  "POLL_INTERVAL": "$POLL_INTERVAL",
-  "LOG_LEVEL": "$LOG_LEVEL",
-  "HOTSPOT_SSID": "$HOTSPOT_SSID",
-  "HOTSPOT_BAND": "$HOTSPOT_BAND",
-  "HOTSPOT_KEY_MASKED": "$key_masked",
-  "HOTSPOT_SECURITY": "$HOTSPOT_SECURITY",
-  "USB_TETHER_AUTODETECT": "$USB_TETHER_AUTODETECT",
-  "AUTO_START_HOTSPOT": "$AUTO_START_HOTSPOT"
+  "PORT": "$(json_escape "$PORT")",
+  "BIND_ADDRESS": "$(json_escape "$BIND_ADDRESS")",
+  "POLL_INTERVAL": "$(json_escape "$POLL_INTERVAL")",
+  "LOG_LEVEL": "$(json_escape "$LOG_LEVEL")",
+  "HOTSPOT_SSID": "$(json_escape "$HOTSPOT_SSID")",
+  "HOTSPOT_BAND": "$(json_escape "$HOTSPOT_BAND")",
+  "HOTSPOT_KEY_MASKED": "$(json_escape "$key_masked")",
+  "HOTSPOT_SECURITY": "$(json_escape "$HOTSPOT_SECURITY")",
+  "USB_TETHER_AUTODETECT": "$(json_escape "$USB_TETHER_AUTODETECT")",
+  "AUTO_START_HOTSPOT": "$(json_escape "$AUTO_START_HOTSPOT")"
 }
 EOF
 }
@@ -1525,13 +1505,28 @@ set_config() {
         USB_TETHER_AUTODETECT|AUTO_START_HOTSPOT)
             : ;; # allowed
         *)
-            echo "{\"success\": false, \"error\": \"Field '$field' is not configurable via this API.\"}"
+            echo "{\"success\": false, \"error\": \"Field '$(json_escape "$field")' is not configurable via this API.\"}"
             return 1
             ;;
     esac
 
-    # Validate value characters (allow alphanumeric, dot, underscore, dash, space, @, /)
-    local sanitized=$(echo "$value" | tr -cd 'a-zA-Z0-9._@/ -')
+    # Reject newlines/CR/control characters instead of silently mutating passwords
+    local sanitized
+    local stripped_nl
+    stripped_nl=$(printf '%s' "$value" | tr -d '\r\n')
+    if [ "$stripped_nl" != "$value" ]; then
+        echo "{\"success\": false, \"error\": \"Invalid control characters in $field.\"}"
+        return 1
+    fi
+    if [ "$field" = "HOTSPOT_KEY" ]; then
+        sanitized=$(printf '%s' "$value" | tr -d '\000-\037\177')
+        if [ "$sanitized" != "$value" ]; then
+            echo '{"success": false, "error": "HOTSPOT_KEY contains invalid control characters."}'
+            return 1
+        fi
+    else
+        sanitized=$(printf '%s' "$value" | tr -cd 'a-zA-Z0-9._@/ -')
+    fi
     if [ -z "$sanitized" ]; then
         echo "{\"success\": false, \"error\": \"Invalid value for $field.\"}"
         return 1
@@ -1558,6 +1553,9 @@ set_config() {
             fi
             ;;
         BIND_ADDRESS)
+            if ! printf '%s' "$sanitized" | grep -qE '^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'; then
+                echo '{"success": false, "error": "BIND_ADDRESS must be a valid IPv4 address."}'; return 1
+            fi
             case "$sanitized" in
                 0.0.0.0|127.0.0.1|192.168.*|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*)
                     : ;;
@@ -1565,8 +1563,8 @@ set_config() {
             esac
             ;;
         HOTSPOT_KEY)
-            if [ ${#sanitized} -lt 8 ]; then
-                echo '{"success": false, "error": "HOTSPOT_KEY must be at least 8 characters."}'
+            if [ ${#sanitized} -lt 8 ] || [ ${#sanitized} -gt 63 ]; then
+                echo '{"success": false, "error": "HOTSPOT_KEY must be between 8 and 63 characters."}'
                 return 1
             fi
             ;;
@@ -1606,41 +1604,67 @@ set_config() {
 
     if [ "$IS_ANDROID" -ne 1 ]; then
         # Mock for desktop — just echo success
-        log_event "INFO" "[MOCK] set_config $field=$sanitized"
-        echo "{\"success\": true, \"field\": \"$field\", \"value\": \"$sanitized\"}"
+        log_event "INFO" "[MOCK] set_config $field=$( [ "$field" = "HOTSPOT_KEY" ] && echo "[REDACTED]" || echo "$sanitized" )"
+        echo "{\"success\": true, \"field\": \"$field\", \"value\": \"$(json_escape "$sanitized")\"}"
         return 0
     fi
 
+    # Serialize concurrent writes to modem.conf using a lock directory
+    local lock_dir="${target_conf}.lock"
+    local waited=0
+    while ! mkdir "$lock_dir" 2>/dev/null; do
+        sleep 0.1 2>/dev/null || sleep 1
+        waited=$((waited + 1))
+        if [ "$waited" -ge 30 ]; then
+            echo '{"success": false, "error": "Configuration file is busy. Please retry."}'
+            return 1
+        fi
+    done
+
+    local old_port=""
+    [ -f "$target_conf" ] && old_port=$(read_config_key "PORT" "8080")
+
     local tmp_conf="${target_conf}.tmp.$$"
-    if [ -f "$target_conf" ] && grep -q "^${field}=" "$target_conf"; then
-        sed "s|^${field}=.*|${field}=${sanitized}|" "$target_conf" > "$tmp_conf"
+    if [ -f "$target_conf" ]; then
+        awk -v k="$field" -v v="$sanitized" '
+            BEGIN { found = 0 }
+            index($0, k "=") == 1 { print k "=" v; found = 1; next }
+            { print }
+            END { if (!found) print k "=" v }
+        ' "$target_conf" > "$tmp_conf"
     else
-        cp "$target_conf" "$tmp_conf"
-        echo "${field}=${sanitized}" >> "$tmp_conf"
+        printf '%s=%s\n' "$field" "$sanitized" > "$tmp_conf"
     fi
     chmod 600 "$tmp_conf" 2>/dev/null
     mv -f "$tmp_conf" "$target_conf"
+    rmdir "$lock_dir" 2>/dev/null
 
-    case "$field" in
-        PORT|BIND_ADDRESS)
-            if [ "$IS_ANDROID" -eq 1 ] && [ -x "/data/adb/modules/android-modem-ui/system/bin/modem-web" ]; then
-                /data/adb/modules/android-modem-ui/system/bin/modem-web restart >/dev/null 2>&1
-            fi
-            ;;
-        HOTSPOT_SSID|HOTSPOT_BAND|HOTSPOT_KEY|HOTSPOT_SECURITY)
-            if [ "$IS_ANDROID" -eq 1 ]; then
+    # Optional deferred apply when saving multiple fields at once
+    if [ "${MODEM_CONFIG_NO_APPLY:-0}" != "1" ]; then
+        case "$field" in
+            PORT|BIND_ADDRESS)
+                if [ "$field" = "PORT" ] && [ -n "$old_port" ] && [ "$old_port" != "$sanitized" ]; then
+                    iptables -D INPUT -p tcp --dport "$old_port" -j ACCEPT 2>/dev/null || true
+                    iptables -I INPUT 1 -p tcp --dport "$sanitized" -j ACCEPT 2>/dev/null || true
+                fi
+                if [ -x "/data/adb/modules/android-modem-ui/system/bin/modem-web" ]; then
+                    (sleep 1; /data/adb/modules/android-modem-ui/system/bin/modem-web restart >/dev/null 2>&1) &
+                fi
+                ;;
+            HOTSPOT_SSID|HOTSPOT_BAND|HOTSPOT_KEY|HOTSPOT_SECURITY)
                 set_hotspot off >/dev/null 2>&1
                 set_hotspot on >/dev/null 2>&1
-            fi
-            ;;
-    esac
+                ;;
+        esac
+    fi
 
     if [ "$field" = "HOTSPOT_KEY" ]; then
         log_event "INFO" "Config updated: HOTSPOT_KEY=[REDACTED]"
+        echo '{"success": true, "field": "HOTSPOT_KEY", "value": "[REDACTED]"}'
     else
         log_event "INFO" "Config updated: $field=$sanitized"
+        echo "{\"success\": true, \"field\": \"$field\", \"value\": \"$(json_escape "$sanitized")\"}"
     fi
-    echo "{\"success\": true, \"field\": \"$field\", \"value\": \"$sanitized\"}"
 }
 
 ##########################################################################################
@@ -1697,7 +1721,6 @@ set_adb_tcp() {
             stop adbd 2>/dev/null
             start adbd 2>/dev/null
             setprop ctl.restart adbd 2>/dev/null
-            killall -9 adbd 2>/dev/null
 
             echo "enabled" > /data/adb/modem-ui/adb_tcp_state 2>/dev/null
             sleep 1
@@ -1722,7 +1745,6 @@ set_adb_tcp() {
             stop adbd 2>/dev/null
             start adbd 2>/dev/null
             setprop ctl.restart adbd 2>/dev/null
-            killall -9 adbd 2>/dev/null
 
             echo "disabled" > /data/adb/modem-ui/adb_tcp_state 2>/dev/null
             sleep 1
@@ -1869,7 +1891,10 @@ case "$CMD" in
     hotspot)
         if [ -z "$ARG" ] || [ "$ARG" = "status" ]; then
             st=$(get_hotspot_status)
-            echo "{\"success\": true, \"status\": \"$st\", \"ssid\": \"$(get_device_ssid)\", \"band\": \"2.4 GHz\", \"security\": \"WPA2-PSK\", \"gateway\": \"192.168.43.1\"}"
+            hs_ssid=$(get_device_ssid)
+            hs_band=$(read_config_key "HOTSPOT_BAND" "2.4GHz")
+            hs_sec=$(read_config_key "HOTSPOT_SECURITY" "wpa2")
+            echo "{\"success\": true, \"status\": \"$st\", \"ssid\": \"$(json_escape "$hs_ssid")\", \"band\": \"$(json_escape "$hs_band")\", \"security\": \"$(json_escape "$hs_sec")\", \"gateway\": \"192.168.43.1\"}"
         else
             set_hotspot "$ARG"
         fi
@@ -1934,6 +1959,36 @@ case "$CMD" in
     set-config)
         # ARG = FIELD, $3 = VALUE
         set_config "$ARG" "$3"
+        ;;
+    apply-config)
+        if ! check_root; then
+            echo '{"success": false, "error": "Root access is required."}'
+            exit 1
+        fi
+        case "$ARG" in
+            hotspot)
+                if [ "$IS_ANDROID" -eq 1 ]; then
+                    set_hotspot off >/dev/null 2>&1
+                    set_hotspot on >/dev/null 2>&1
+                fi
+                echo '{"success": true, "applied": "hotspot"}'
+                ;;
+            server)
+                if [ "$IS_ANDROID" -eq 1 ]; then
+                    new_port=$(read_config_key "PORT" "8080")
+                    iptables -D INPUT -p tcp --dport "$new_port" -j ACCEPT 2>/dev/null || true
+                    iptables -I INPUT 1 -p tcp --dport "$new_port" -j ACCEPT 2>/dev/null || true
+                    if [ -x "/data/adb/modules/android-modem-ui/system/bin/modem-web" ]; then
+                        (sleep 1; /data/adb/modules/android-modem-ui/system/bin/modem-web restart >/dev/null 2>&1) &
+                    fi
+                fi
+                echo '{"success": true, "applied": "server"}'
+                ;;
+            *)
+                echo '{"success": false, "error": "Invalid apply target."}'
+                exit 1
+                ;;
+        esac
         ;;
     adb-tcp)
         if [ -z "$ARG" ] || [ "$ARG" = "status" ]; then
